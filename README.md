@@ -45,7 +45,7 @@ A **Start menu** in the spirit of Open-Shell / Classic Shell on Windows, for Deb
 
 ## Controls
 
-What each input opens: the menu in its usual style, a particular style, the desktop's own menu, or nothing.
+What each input opens: the menu in its usual style, a particular style, the menu straight into All Programs, the desktop's own menu, or nothing.
 
 | Input | Default | Where it comes from |
 |---|---|---|
@@ -54,6 +54,8 @@ What each input opens: the menu in its usual style, a particular style, the desk
 | Middle click | nothing | GNOME / Cinnamon Start button |
 | Windows key | the Start menu | GNOME extension, Cinnamon applet, KDE Meta key, XFCE shortcut |
 | Shift + Windows key | the desktop's own menu | Cinnamon applet, XFCE shortcut (not available on GNOME or KDE) |
+| Resting the pointer on the Start button | nothing | GNOME / Cinnamon Start button (after the submenu delay) |
+| Hot corner | nothing | GNOME: the top-left corner (GNOME's own hot corner is switched off while this is in use). Cinnamon: set a hot corner to run `winnux-startmenu --toggle --input hot_corner` |
 
 "The desktop's own menu" opens GNOME's Activities overview, Cinnamon's window overview, Plasma's launcher or XFCE's Whisker / Applications menu.
 
@@ -66,6 +68,8 @@ Basic pages first: Start Menu Style, Basic Settings, Skin, Customize Start Menu,
 - **Menu animation**: fade or slide, at a chosen speed.
 - **Menu sounds**: played from the desktop's sound theme, through `canberra-gtk-play`.
 - **Search the internet**: an optional search result that searches the web with the search address of your choice.
+- **Search box modes**: *normal* (typing searches), *Tab to select* (letters pick menu items, Tab moves into the search box) or *hidden*.
+- **Recent programs order**: most frequently used first, or most recently used first.
 
 `winnux-startmenu-settings --page items` opens a page directly. The page names are style, basic, skin, items, controls, look, behaviour, search, sounds and reset.
 
@@ -130,7 +134,13 @@ Tests (as root, in a throwaway container):
 - `tests/setup-test.sh` covers the setup package: Program Files, Change, Repair and Uninstall.
 - `tests/ci-test.sh` also checks styles, skins, controls and item validation, migration of 1.0 settings, Backup round trips, custom item parsing, and that every skin's CSS parses in GTK without errors.
 - `tests/screenshot-test.sh <deb> [dark|light]` opens the menu on a virtual X display, drives it with `xdotool` and saves screenshots to `build/shots/`: main view, search, file search, All Programs, an expanded folder, a Jump List, the power menu, the context menu, a *Display as a menu* submenu, the Run box and Start Menu Settings.
-- `tests/styles-test.sh <deb>` does the same for `build/shots/styles/`. It covers:
+- `tests/modes-test.sh <deb>` runs the menu service in-process on a virtual display and exercises every operation mode, with about 870 checks:
+  - every style in every skin, skin option and colour
+  - every menu item in every display mode in each style, with its submenus opened two levels deep
+  - custom items of every kind
+  - every input with every action, from each style
+  - search box modes, recent-program orders, animations, sort orders, power button actions and every screen edge
+- `tests/styles-test.sh <deb>` takes screenshots like the screenshot test, into `build/shots/styles/`. It covers:
   - both Classic styles with nested cascades, by mouse and keyboard, and their search
   - the Windows 7 style in every skin, and the cascading All Programs
   - Controls routing (middle click → nothing, Shift+click → Classic)
@@ -142,7 +152,7 @@ The Gitea workflow in `.gitea/workflows/build.yml` builds both packages and runs
 
 Built and tested in clean Ubuntu 24.04 containers:
 
-- all four test scripts pass
+- all five test scripts pass
 - every style, skin and submenu in the lists above was opened and driven on a virtual X display, and checked by eye
 
 **Not yet tested on a real desktop session.** That includes:
