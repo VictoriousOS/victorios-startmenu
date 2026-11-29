@@ -1,0 +1,109 @@
+{
+  "package": "winnux-startmenu",
+  "product": "Winnux Start Menu",
+  "short_name": "Start Menu",
+  "publisher": "Winnux",
+  "release_name": "WinnuxStartMenu-Setup",
+  "icon": "winnux-start",
+  "banner_title": "Winnux",
+  "banner_subtitle": "Start\nMenu",
+  "welcome_text": "Winnux Start Menu gives your desktop a classic Start menu, in the Windows 7 style or the Classic one- or two-column style: pinned and frequently used programs with Jump Lists, All Programs, search, your folders and a Shut down button, in four skins.",
+  "finish_text": "Setup has finished installing Winnux Start Menu on your computer. After you log out and back in, press the Windows (Super) key or click the Start button to open it. Change how it looks in \"Start Menu Settings\".",
+  "removed_text": "Winnux Start Menu has been removed. Your desktop's own menu and Super key come back after you log out and back in.",
+  "logout_after": [
+    "install",
+    "remove"
+  ],
+  "purge_on_remove": true,
+  "install_dir": "{program_files}/{publisher}/{product}",
+  "relocate": {
+    "usr/lib/winnux-startmenu": "lib",
+    "usr/libexec/winnux-startmenu": "libexec"
+  },
+  "launch": {
+    "label": "Open Start Menu Settings",
+    "exec": [
+      "/usr/bin/winnux-startmenu-settings"
+    ],
+    "default": false
+  },
+  "pages": [
+    {
+      "title": "Choose Start Menu Options",
+      "subtitle": "These are the defaults for everyone on this computer. Each person can change them in Start Menu Settings.",
+      "options": [
+        {
+          "id": "style",
+          "type": "choice",
+          "summary": "Menu style",
+          "default": "win7",
+          "choices": [
+            {
+              "value": "win7",
+              "label": "Windows 7 style",
+              "description": "Pinned and frequent programs, Jump Lists, All Programs and your folders."
+            },
+            {
+              "value": "classic",
+              "label": "Classic style",
+              "description": "One column with cascading menus, like Windows 2000."
+            },
+            {
+              "value": "classic2",
+              "label": "Classic with two columns",
+              "description": "Programs on the left, folders and settings on the right."
+            }
+          ]
+        },
+        {
+          "id": "theme",
+          "type": "choice",
+          "summary": "Colour",
+          "default": "dark",
+          "choices": [
+            {
+              "value": "dark",
+              "label": "Dark",
+              "description": "Charcoal menu, like Windows 10's default."
+            },
+            {
+              "value": "light",
+              "label": "Light",
+              "description": "Light grey menu."
+            }
+          ]
+        },
+        {
+          "id": "super",
+          "type": "bool",
+          "label": "The Windows (Super) key opens the Start menu",
+          "summary": "Windows key opens the Start menu",
+          "default": true
+        },
+        {
+          "id": "jumplists",
+          "type": "bool",
+          "label": "Show recent documents in Jump Lists",
+          "summary": "Jump Lists",
+          "default": true
+        }
+      ],
+      "footnote": "GNOME gets a Start button in the top bar, Cinnamon a Start button in place of its Menu applet."
+    }
+  ],
+  "configure": [
+    "/usr/libexec/winnux-startmenu/set-defaults",
+    "--style",
+    "{style}",
+    "--theme",
+    "{theme}",
+    "--super",
+    "{super}",
+    "--jumplists",
+    "{jumplists}"
+  ],
+  "current_settings": [
+    "/usr/bin/winnux-startmenu",
+    "--setup-status"
+  ]
+}

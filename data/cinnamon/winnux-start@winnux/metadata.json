@@ -1,0 +1,6 @@
+{
+  "uuid": "winnux-start@winnux",
+  "name": "Winnux Start",
+  "description": "Start button for the Winnux Start menu (Windows 7 layout, Windows 10 look). Also opens it with the Super key.",
+  "max-instances": 1
+}

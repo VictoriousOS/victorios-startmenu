@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Run
+GenericName=Run a command
+Comment=Open a program, folder, document or website by typing its name
+Exec=winnux-startmenu --run
+Icon=system-run
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+Keywords=run;command;execute;open;

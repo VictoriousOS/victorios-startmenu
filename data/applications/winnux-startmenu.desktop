@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Start Menu
+GenericName=Start menu
+Comment=Open the Winnux Start menu
+Exec=winnux-startmenu --toggle
+Icon=winnux-start
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+Categories=System;
+Keywords=start;menu;launcher;programs;

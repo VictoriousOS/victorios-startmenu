@@ -1,0 +1,1495 @@
+"""The Start menu window: Windows 7 layout, Windows 10 look.
+
+ +--------------------------------+----------------+
+ | pinned programs                |   (picture)    |
+ | ------------------------------ |  User name     |
+ | frequently used programs   [>] |  Documents     |
+ |   ... or the All Programs tree |  Pictures  ... |
+ |   ... or search results        |  Computer      |
+ | ------------------------------ |  Control Panel |
+ |  All Programs  >               |  Run...        |
+ | [Search programs and files  Q] | [Shut down][>] |
+ +--------------------------------+----------------+
+
+[>] on a program opens its Jump List (recent documents) in the right-hand column.
+"""
+
+import os
+import shutil
+import time
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
+
+from . import apps as apps_mod  # noqa: E402
+from . import entries, places, session, theme  # noqa: E402
+from .cascade import CascadeHost  # noqa: E402
+from .recent import FileIndex, Recent, gicon_for_path  # noqa: E402
+from .widgets import HeaderRow, Row, SepRow  # noqa: E402
+from .widgets import clear as _clear_list  # noqa: E402
+from .widgets import css as _css  # noqa: E402
+from .widgets import gicon as _gicon  # noqa: E402
+from .widgets import icon as _icon  # noqa: E402
+from .widgets import label as _label  # noqa: E402
+
+LEFT_W = 300
+RIGHT_W = 176
+
+APP_TARGET = "application/x-winnux-startmenu-app"
+TARGETS = [Gtk.TargetEntry.new(APP_TARGET, Gtk.TargetFlags.SAME_APP, 0),
+           Gtk.TargetEntry.new("text/uri-list", 0, 1)]
+DEST_TARGETS = [Gtk.TargetEntry.new(APP_TARGET, Gtk.TargetFlags.SAME_APP, 0)]
+
+PROGRAMS_AND_FEATURES = "winnux-programs-and-features"
+
+
+class StartMenu(CascadeHost, Gtk.Window):
+    """The Windows 7 style."""
+    STYLE = "win7"
+
+    def __init__(self, ctl):
+        Gtk.Window.__init__(self, type=Gtk.WindowType.TOPLEVEL)
+        self._init_cascades()
+        self._monitor = None
+        self._anim = None
+        self._edge = "bottom"
+        self.ctl = ctl                      # the Application: settings, state, catalog, hide()
+        self.recent = Recent()
+        self.files = FileIndex()
+        self.expanded = set()
+        self.jump_app = None
+        self._hover_timer = None
+        self._search_timer = None
+        self._search_gen = 0
+        self._popups = 0
+        self._open_menus = []
+        self._press_row = None
+        self._pointer_on_arrow = False
+        self._recent_cache = None
+        self._power_actions = None
+        self._hidden_at = 0.0
+        self._user_pixbuf = None
+        self._hover_icon = None
+        self._css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self._css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+
+        self.set_title("Start")
+        self.set_wmclass("winnux-startmenu", "Winnux-startmenu")
+        self.set_role("winnux-startmenu")
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_keep_above(True)
+        self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+        self.stick()
+        _css(self, "wsm", "wsm-" + self.STYLE)
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        self.composited = bool(visual and screen.is_composited())
+        if self.composited:
+            self.set_visual(visual)
+            self.set_app_paintable(True)
+
+        self.layer_shell = self._init_layer_shell()
+        self._build()
+        self.apply_settings()
+        self.connect("key-press-event", self._on_key)
+        self.connect("focus-out-event", self._on_focus_out)
+        self.connect("delete-event", lambda *_: self.ctl.hide_menu() or True)
+
+    # ----------------------------------------------------------------- layout
+
+    def _init_layer_shell(self):
+        """On Wayland compositors that support it (KDE, wlroots) use layer-shell so the
+        menu can sit at the screen edge; elsewhere the launcher runs us under X11."""
+        display = Gdk.Display.get_default()
+        if display is None or "Wayland" not in display.__gtype__.name:
+            return None
+        try:
+            gi.require_version("GtkLayerShell", "0.1")
+            from gi.repository import GtkLayerShell
+        except (ValueError, ImportError):
+            return None
+        if not GtkLayerShell.is_supported():
+            return None
+        GtkLayerShell.init_for_window(self)
+        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.TOP)
+        GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
+        GtkLayerShell.set_namespace(self, "winnux-startmenu")
+        return GtkLayerShell
+
+    def _build(self):
+        # GTK3 boxes don't paint CSS backgrounds; event boxes do.
+        outer = _css(Gtk.EventBox(), "wsm-frame")
+        self.add(outer)
+        frame = Gtk.Box()
+        outer.add(frame)
+
+        # Left: programs (in a panel of their own, which the Aero skin draws white),
+        # then the search box.
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._left_box = left
+        left_bg = _css(Gtk.EventBox(), "left")
+        left_bg.add(left)
+        frame.pack_start(left_bg, True, True, 0)
+        panel_bg = _css(Gtk.EventBox(), "left-panel")
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        panel_bg.add(panel)
+        left.pack_start(panel_bg, True, True, 0)
+
+        self.left_stack = Gtk.Stack()
+        self.left_stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self.main_list, main_sw = self._list(scroll=True)
+        self.all_list, self.all_sw = self._list(scroll=True)
+        self.search_list, search_sw = self._list(scroll=True)
+        self.left_stack.add_named(main_sw, "main")
+        self.left_stack.add_named(self.all_sw, "all")
+        self.left_stack.add_named(search_sw, "search")
+        self.main_list.set_margin_top(6)
+        panel.pack_start(self.left_stack, True, True, 0)
+
+        panel.pack_start(_css(Gtk.Box(), "hline"), False, False, 0)
+        self.allbtn = _css(Gtk.Button(), "allprograms")
+        self.allbtn.set_relief(Gtk.ReliefStyle.NONE)
+        ab = Gtk.Box(spacing=8)
+        self.allbtn_arrow = _icon("pan-end-symbolic", 12)
+        self.allbtn_label = _label("All Programs")
+        ab.pack_start(self.allbtn_arrow, False, False, 0)
+        ab.pack_start(self.allbtn_label, True, True, 0)
+        self.allbtn.add(ab)
+        self.allbtn.connect("clicked", lambda *_: self.toggle_all())
+        self.allbtn.connect("enter-notify-event", self._allbtn_enter)
+        self.allbtn.connect("leave-notify-event", self._cancel_hover)
+        self.allbtn.drag_dest_set(0, DEST_TARGETS, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self.allbtn.connect("drag-motion", self._allbtn_drag_motion)
+        panel.pack_start(self.allbtn, False, False, 0)
+
+        self.entry = Gtk.Entry()
+        self.entry.set_placeholder_text("Search programs and files")
+        self.entry.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, "system-search-symbolic")
+        self.entry.set_margin_start(10)
+        self.entry.set_margin_end(10)
+        self.entry.set_margin_top(8)
+        self.entry.set_margin_bottom(10)
+        self.entry.connect("changed", self._on_search_changed)
+        self.entry.connect("activate", self._on_search_activate)
+        self.entry.connect("icon-press", lambda *_: self.entry.set_text(""))
+        left.pack_start(self.entry, False, False, 0)
+
+        # Right: user, places, power.
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._right_box = right
+        right_bg = _css(Gtk.EventBox(), "right")
+        right_bg.add(right)
+        frame.pack_start(right_bg, False, False, 0)
+
+        self.userpic = _css(Gtk.DrawingArea(), "userpic")
+        self.userpic.set_size_request(64, 64)
+        self.userpic.set_halign(Gtk.Align.CENTER)
+        self.userpic.connect("draw", self._draw_userpic)
+        right.pack_start(self.userpic, False, False, 0)
+
+        self.right_stack = Gtk.Stack()
+        self.places_list, _ = self._list(scroll=False)
+        self.jump_list, jump_sw = self._list(scroll=True)
+        self.right_stack.add_named(self.places_list, "places")
+        self.right_stack.add_named(jump_sw, "jump")
+        right.pack_start(self.right_stack, True, True, 0)
+
+        pw = Gtk.Box()
+        pw.set_halign(Gtk.Align.END)
+        pw.set_margin_end(12)
+        pw.set_margin_bottom(12)
+        pw.set_margin_top(4)
+        self.power_btn = _css(Gtk.Button(label="Shut down"), "power")
+        self.power_btn.connect("clicked", lambda *_: self.power(self.ctl.settings["power_button"]))
+        self.power_arrow = _css(Gtk.Button(), "power-arrow")
+        self.power_arrow.add(_icon("pan-end-symbolic", 12))
+        self.power_arrow.connect("clicked", self._power_menu)
+        self.power_arrow.connect("enter-notify-event", self._power_arrow_enter)
+        self.power_arrow.connect("leave-notify-event", self._power_arrow_leave)
+        pw.pack_start(self.power_btn, False, False, 0)
+        pw.pack_start(self.power_arrow, False, False, 0)
+        right.pack_end(pw, False, False, 0)
+
+        for lb in (self.main_list, self.all_list, self.search_list):
+            lb.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, TARGETS, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+            lb.connect("drag-begin", self._drag_begin)
+            lb.connect("drag-data-get", self._drag_data_get)
+            lb.connect("drag-end", self._drag_end)
+        self.main_list.drag_dest_set(Gtk.DestDefaults.ALL, DEST_TARGETS,
+                                     Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self.main_list.connect("drag-data-received", self._drop_on_main)
+
+        outer.show_all()
+
+    def _list(self, scroll):
+        lb = Gtk.ListBox()
+        lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        lb.set_activate_on_single_click(True)
+        lb.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        lb.connect("row-activated", self._on_row_activated)
+        lb.connect("add", self._on_row_added)
+        lb.connect("leave-notify-event", self._on_list_leave)
+        lb.connect("button-press-event", self._on_list_button)
+        lb.connect("key-press-event", self._on_list_key)
+        if not scroll:
+            return lb, lb
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_overlay_scrolling(True)
+        sw.add(lb)
+        return lb, sw
+
+    # ----------------------------------------------------------------- settings
+
+    def apply_settings(self):
+        s = self.ctl.settings
+        self._load_css()
+        self.icon_size = 32 if s["large_icons"] else 24
+        self.power_btn.set_label(session.LABELS[s["power_button"]])
+        self._user_pixbuf = None
+        h = s["menu_height"]
+        self._left_box.set_size_request(LEFT_W, h)
+        self._right_box.set_size_request(RIGHT_W, h)
+        self.userpic.set_visible(s["user_picture"])
+        self.userpic.set_no_show_all(not s["user_picture"])
+        self.entry.set_visible(s["search_box"] != "hidden")
+        self.entry.set_no_show_all(s["search_box"] == "hidden")
+        self.resize(1, 1)
+        self.rebuild_places()
+        self.rebuild_main()
+        if self.left_stack.get_visible_child_name() == "all":
+            self.rebuild_all()
+
+    def _load_css(self):
+        s = self.ctl.settings
+        self._css.load_from_data(theme.css(s, self.composited, self.STYLE))
+        ctx = self.get_style_context()
+        for skin in theme.SKIN_LABELS:
+            ctx.remove_class("skin-" + skin)
+        ctx.add_class("skin-" + theme.skin_of(s, self.STYLE))
+
+    def menu_size(self):
+        return LEFT_W + RIGHT_W + 2, self.ctl.settings["menu_height"] + 2
+
+    @property
+    def hover_ms(self):
+        return max(1, self.ctl.settings["hover_delay"])
+
+    def play_sound(self, event_id):
+        """Windows' menu sounds, through the desktop's sound theme (libcanberra)."""
+        if self.ctl.settings["sounds"] and shutil.which("canberra-gtk-play"):
+            places.spawn(["canberra-gtk-play", "-i", event_id, "-d", "Start menu"])
+
+    # ----------------------------------------------------------------- main list
+
+    def _recent_items(self):
+        if self._recent_cache is None:
+            self._recent_cache = self.recent.items() if self.ctl.settings["jumplists"] else []
+        return self._recent_cache
+
+    def _has_jump(self, app):
+        if not self.ctl.settings["jumplists"]:
+            return False
+        if self.ctl.state.jump_pins.get(app.id):
+            return True
+        hidden = self.ctl.state.jump_hidden
+        return any(self.recent.matches(app, it) for it in self._recent_items() if it.uri not in hidden)
+
+    def _app_row(self, app, size, **kw):
+        tip = (app.comment or None) if self.ctl.settings["tooltips"] else None
+        return Row("app", app, app.name, app.icon, size=size, tooltip=tip,
+                   new=self.ctl.settings["highlight_new"] and app.id in self.ctl.state.new_apps, **kw)
+
+    def rebuild_main(self):
+        self._recent_cache = None
+        self._clear(self.main_list)
+        cat, st = self.ctl.catalog, self.ctl.state
+        pinned = [cat.get(a) for a in st.pinned]
+        pinned = [a for a in pinned if a]
+        for a in pinned:
+            self.main_list.add(self._app_row(a, self.icon_size, jump=self._has_jump(a), extra="pinned"))
+        recent = []
+        if self.ctl.settings["track_programs"]:
+            recent = [cat.get(a) for a in st.frequent(cat.apps, self.ctl.settings["recent_count"],
+                                                      self.ctl.settings["recent_order"])]
+        if pinned and recent:
+            self.main_list.add(SepRow())
+        for a in recent:
+            self.main_list.add(self._app_row(a, self.icon_size, jump=self._has_jump(a), extra="recent"))
+        self.main_list.show_all()
+        has_new = self.ctl.settings["highlight_new"] and bool(st.new_apps & set(cat.apps))
+        ctx = self.allbtn.get_style_context()
+        (ctx.add_class if has_new else ctx.remove_class)("new")
+
+    # ----------------------------------------------------------------- all programs
+
+    def toggle_all(self):
+        if self.entry.get_text():
+            self.entry.set_text("")
+        if self.ctl.settings["all_programs"] == "cascade" and self.left_stack.get_visible_child_name() != "all":
+            # Windows XP / Open-Shell "cascading All Programs".
+            if self.cascades and self.cascades[0].from_row is self.allbtn:
+                self.close_cascades(0)
+            else:
+                self.open_all_cascade(select_first=self._key_event())
+            return
+        if self.left_stack.get_visible_child_name() == "all":
+            self.show_main()
+        else:
+            self.show_all_programs()
+
+    def open_all_cascade(self, select_first=False):
+        self.close_jump()
+        self.open_cascade(self.allbtn, lambda: entries.programs(self), 0, select_first=select_first,
+                          anchor=self.allbtn, prefer_up=True)
+
+    @staticmethod
+    def _key_event():
+        ev = Gtk.get_current_event()
+        return ev is not None and ev.type == Gdk.EventType.KEY_PRESS
+
+    def show_main(self):
+        self.left_stack.set_visible_child_name("main")
+        self.allbtn_label.set_text("All Programs")
+        self.allbtn_arrow.set_from_icon_name("pan-end-symbolic", Gtk.IconSize.MENU)
+        self.allbtn.show()
+
+    def show_all_programs(self, expand_key=None):
+        if expand_key:
+            self.expanded.add(expand_key)
+        self.rebuild_all(select_key=expand_key)
+        self.left_stack.set_visible_child_name("all")
+        self.allbtn_label.set_text("Back")
+        self.allbtn_arrow.set_from_icon_name("pan-start-symbolic", Gtk.IconSize.MENU)
+        self.allbtn.show()
+
+    def rebuild_all(self, select_key=None):
+        adj = self.all_sw.get_vadjustment()
+        pos = adj.get_value()
+        self._clear(self.all_list)
+        new = self.ctl.state.new_apps if self.ctl.settings["highlight_new"] else set()
+        self.ctl.catalog.mark_new(new)
+        target = [None]
+
+        sort = self.ctl.settings["sort"]
+
+        def add(folder, depth):
+            for c in entries.sorted_children(folder, sort):
+                if isinstance(c, apps_mod.Folder):
+                    open_ = c.key in self.expanded
+                    icon = Gio.ThemedIcon.new_from_names(["folder-open", "folder"] if open_ else ["folder"])
+                    row = Row("folder", c, c.name, icon, size=self.ctl.settings["submenu_icons"],
+                              indent=depth * 16, small=True, new=c.has_new, extra=depth)
+                    self.all_list.add(row)
+                    if c.key == select_key:
+                        target[0] = row
+                    if open_:
+                        add(c, depth + 1)
+                else:
+                    self.all_list.add(self._app_row(c, self.ctl.settings["submenu_icons"],
+                                                    indent=depth * 16, small=True))
+        add(self.ctl.catalog.root, 0)
+        self.all_list.show_all()
+        if target[0]:
+            self.all_list.select_row(target[0])
+            GLib.idle_add(self._scroll_to, self.all_sw, target[0])
+        else:
+            GLib.idle_add(adj.set_value, pos)
+
+    @staticmethod
+    def _scroll_to(sw, row):
+        alloc = row.get_allocation()
+        adj = sw.get_vadjustment()
+        if alloc.y < adj.get_value() or alloc.y + alloc.height * 6 > adj.get_value() + adj.get_page_size():
+            adj.set_value(max(0, alloc.y - alloc.height))
+        return False
+
+    def toggle_folder(self, row, expand=None):
+        f = row.obj
+        is_open = f.key in self.expanded
+        if expand is None:
+            expand = not is_open
+        if expand == is_open:
+            return
+        if expand:
+            self.expanded.add(f.key)
+        else:
+            self.expanded = {k for k in self.expanded if not (k == f.key or k.startswith(f.key + "/"))}
+        self.rebuild_all(select_key=f.key)
+
+    # ----------------------------------------------------------------- places
+
+    def rebuild_places(self):
+        self.close_cascades(0)
+        self._clear(self.places_list)
+        tips = self.ctl.settings["tooltips"]
+        for p, mode in places.build(self.ctl.settings):
+            if p.key == "separator":
+                self.places_list.add(SepRow())
+                continue
+            sub = entries.for_place(self, p) if mode == "menu" else None
+            row = Row("place", p, p.label, None, jump=False, submenu=bool(sub), bold=(p.key == "user"),
+                      tooltip=p.tip if tips else None)
+            row.sub_fn = sub
+            self.places_list.add(row)
+        self.places_list.show_all()
+
+    def _place_menu(self, row, select_first=False):
+        """A right-column item shown "as a menu": its submenu."""
+        fn = getattr(row, "sub_fn", None) or entries.for_place(self, row.obj)
+        self.open_cascade(row, fn, 0, select_first=select_first or self._key_event())
+
+    def _trigger(self):
+        # Clicks and key presses are the natural popup triggers; a menu opened by resting
+        # the pointer (from a timer, with no current event) uses the row's enter event.
+        ev = Gtk.get_current_event()
+        if ev is not None and ev.type in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE,
+                                          Gdk.EventType.KEY_PRESS):
+            return ev
+        return getattr(self, "_last_crossing", None)
+
+    # ----------------------------------------------------------------- jump lists
+
+    def open_jump(self, row, focus=False):
+        app = row.obj
+        if self.jump_app is app and self.right_stack.get_visible_child_name() == "jump":
+            return
+        self.close_jump(rebuild=False)
+        self.jump_app = app
+        self._jump_row = row
+        _css(row, "held")
+        if row.arrow:
+            _css(row.arrow, "open")
+        self._clear(self.jump_list)
+        st = self.ctl.state
+        pins = st.jump_pins.get(app.id, [])
+        if pins:
+            self.jump_list.add(HeaderRow("Pinned"))
+            for uri in pins:
+                self.jump_list.add(Row("jump", app, _short_name(uri), _gicon_for_uri(uri), size=16,
+                                       small=True, extra=(uri, True), tooltip=_tip(uri)))
+        items = [it for it in self.recent.for_app(app, self.ctl.settings["jumplist_count"] + len(pins),
+                                                  st.jump_hidden) if it.uri not in pins]
+        items = items[:self.ctl.settings["jumplist_count"]]
+        if items:
+            self.jump_list.add(HeaderRow("Recent"))
+            for it in items:
+                self.jump_list.add(Row("jump", app, it.name, it.gicon, size=16, small=True,
+                                       extra=(it.uri, False), tooltip=_tip(it.uri)))
+        self.jump_list.show_all()
+        self.right_stack.set_visible_child_name("jump")
+        self.userpic.hide()
+        if focus:
+            for r in self.jump_list.get_children():
+                if getattr(r, "kind", "") == "jump":
+                    self.jump_list.select_row(r)
+                    r.grab_focus()
+                    break
+
+    def close_jump(self, rebuild=False):
+        if self.jump_app is None:
+            return
+        row = getattr(self, "_jump_row", None)
+        if row is not None:
+            row.get_style_context().remove_class("held")
+            if row.arrow:
+                row.arrow.get_style_context().remove_class("open")
+        self.jump_app = None
+        self._jump_row = None
+        self.right_stack.set_visible_child_name("places")
+        self.userpic.show()
+        if rebuild:
+            self.rebuild_main()
+
+    # ----------------------------------------------------------------- search
+
+    def _on_search_changed(self, entry):
+        if self._search_timer:
+            GLib.source_remove(self._search_timer)
+        self._search_timer = GLib.timeout_add(70, self._run_search)
+
+    def _run_search(self):
+        self._search_timer = None
+        q = self.entry.get_text().strip()
+        self.close_jump()
+        if not q:
+            self.show_main()
+            return False
+        self.left_stack.set_visible_child_name("search")
+        self.allbtn.hide()
+        self._search_gen += 1
+        self._fill_search(q, self._search_gen)
+        s = self.ctl.settings
+        if s["search_files"]:
+            gen = self._search_gen
+            self.files.ensure(lambda: self._files_ready(q, gen))
+        return False
+
+    def _files_ready(self, q, gen):
+        if gen == self._search_gen and self.entry.get_text().strip() == q:
+            self._fill_search(q, gen)
+        return False
+
+    def _fill_search(self, q, gen):
+        s = self.ctl.settings
+        lb = self.search_list
+        selected = lb.get_selected_row()
+        sel_key = (selected.kind, getattr(selected.obj, "id", selected.obj)) if selected else None
+        self._clear(lb)
+        cat = self.ctl.catalog
+        progs = cat.search(q, programs_only=True) if s["search_programs"] else []
+        sets = cat.search(q, settings_only=True) if s["search_settings"] else []
+        cmd = None
+        first = q.split()[0] if q.split() else ""
+        if first and not any(a.name.lower() == q.lower() for a in progs) and \
+                (shutil.which(os.path.expanduser(first)) and not first.startswith(".")):
+            cmd = q
+        files = []
+        if s["search_files"]:
+            ql = q.lower().split()
+            seen = set()
+            for it in self._recent_items() or self.recent.items():
+                if all(w in it.name.lower() for w in ql) and it.uri not in seen:
+                    seen.add(it.uri)
+                    files.append(("uri", it.uri, it.name, it.gicon))
+                if len(files) >= 4:
+                    break
+            for p in self.files.search(q, 10):
+                uri = Gio.File.new_for_path(p.rstrip("/")).get_uri()
+                if uri not in seen:
+                    seen.add(uri)
+                    files.append(("uri", uri, os.path.basename(p.rstrip("/")), gicon_for_path(p)))
+                if len(files) >= 10:
+                    break
+        rows = []
+        if progs or cmd:
+            rows.append(HeaderRow("Programs (%d)" % (len(progs) + (1 if cmd else 0))))
+            if cmd:
+                rows.append(Row("command", cmd, cmd, "utilities-terminal", size=self.icon_size,
+                                tooltip="Run this command"))
+            limit = 6 if (sets or files) else 14
+            for a in progs[:limit]:
+                rows.append(self._app_row(a, self.icon_size))
+        if sets:
+            rows.append(HeaderRow("Control Panel (%d)" % len(sets)))
+            for a in sets[:5]:
+                rows.append(self._app_row(a, 24))
+        if files:
+            rows.append(HeaderRow("Files"))
+            for _k, uri, name, gicon in files:
+                rows.append(Row("file", uri, name, gicon, size=24,
+                                tooltip=_tip(uri) if s["tooltips"] else None))
+        if s["search_internet"]:
+            rows.append(HeaderRow("Internet"))
+            rows.append(Row("web", q, 'Search the internet for "%s"' % q, "web-browser", size=24))
+        if not rows:
+            searching = s["search_files"] and self.files.building
+            rows.append(HeaderRow("Searching..." if searching else "No items match your search."))
+        for r in rows:
+            lb.add(r)
+        lb.show_all()
+        target = None
+        for r in rows:
+            if isinstance(r, Row):
+                key = (r.kind, getattr(r.obj, "id", r.obj))
+                if sel_key and key == sel_key:
+                    target = r
+                    break
+                if target is None:
+                    target = r
+        if target is not None:
+            lb.select_row(target)
+
+    def _on_search_activate(self, entry):
+        if self._search_timer:
+            GLib.source_remove(self._search_timer)
+            self._run_search()
+        row = self.search_list.get_selected_row()
+        if row is None:
+            for r in self.search_list.get_children():
+                if isinstance(r, Row):
+                    row = r
+                    break
+        if row is not None and self.left_stack.get_visible_child_name() == "search":
+            self.activate(row)
+
+    # ----------------------------------------------------------------- activation
+
+    def _on_row_activated(self, lb, row):
+        if not isinstance(row, Row):
+            return
+        if row.has_jump and self._pointer_on_arrow:
+            if self.jump_app is row.obj:
+                self.close_jump()
+            else:
+                self.open_jump(row)
+            return
+        self.activate(row)
+
+    def activate(self, row):
+        k = row.kind
+        if k == "app":
+            self.launch(row.obj)
+        elif k == "folder":
+            self.toggle_folder(row)
+        elif k == "jump":
+            self.ctl.hide_menu()
+            apps_mod.launch(row.obj, [row.extra[0]], self._time())
+            self.ctl.state.record_launch(row.obj.id)
+        elif k == "command":
+            self.ctl.hide_menu()
+            self.ctl.run_command(row.obj)
+        elif k in ("file", "uri"):
+            self._open_uri(row.obj)
+        elif k == "dir":
+            self._open_uri(Gio.File.new_for_path(row.obj).get_uri())
+        elif k == "web":
+            self._open_uri(web_search_uri(self.ctl.settings["search_engine"], row.obj))
+        elif k == "power":
+            self.power(row.obj)
+        elif k == "place":
+            self._activate_place(row)
+
+    def _activate_place(self, row):
+        p = row.obj
+        no_target = not (p.uri or p.argv or p.app_id) and p.special in (
+            None, "pinned", "recent_programs", "programs", "favorites", "shutdown")
+        if no_target or (p.special == "settings" and not p.argv):
+            # Nothing to open but its submenu.
+            if row.has_submenu or (row.entry is not None and row.entry.sub):
+                if row.get_toplevel() is self:
+                    self._place_menu(row, select_first=self._key_event())
+            return
+        if p.special == "run":
+            self.ctl.hide_menu()
+            self.ctl.show_run_dialog()
+        elif p.special == "logoff":
+            self.power("logoff")
+        elif p.special == "start_settings":
+            self.ctl.hide_menu()
+            self.ctl.open_settings()
+        elif p.key == "custom" or p.app_id:
+            self.ctl.hide_menu()
+            self.play_sound("menu-click")
+            places.run_place(p, self._time())
+        elif p.special == "games" and not p.uri:
+            folder = self._find_folder("Games")
+            if folder:
+                self.entry.set_text("")
+                self.show_all_programs(expand_key=folder.key)
+            else:
+                self._place_menu(row)
+        elif p.argv:
+            self.ctl.hide_menu()
+            places.spawn(p.argv)
+        elif p.uri:
+            self._open_uri(p.uri)
+
+    def _find_folder(self, name):
+        for c in self.ctl.catalog.root.children:
+            if isinstance(c, apps_mod.Folder) and c.name.lower() == name.lower():
+                return c
+        return None
+
+    def launch(self, app):
+        self.ctl.hide_menu()
+        self.play_sound("menu-click")
+        if apps_mod.launch(app, None, self._time()) and self.ctl.settings["track_programs"]:
+            self.ctl.state.record_launch(app.id)
+
+    def _open_uri(self, uri):
+        self.ctl.hide_menu()
+        places.open_uri(uri, self._time())
+
+    def power(self, action):
+        self.ctl.hide_menu()
+        GLib.idle_add(lambda: session.do(action) and False)
+
+    @staticmethod
+    def _time():
+        return Gtk.get_current_event_time()
+
+    # ----------------------------------------------------------------- pointer
+
+    def _on_row_added(self, lb, row):
+        if not isinstance(row, Row):
+            return
+        row.ev.connect("enter-notify-event", self._row_enter, lb, row)
+        if row.arrow is not None:
+            row.arrow.connect("enter-notify-event", self._arrow_enter, lb, row)
+            row.arrow.connect("leave-notify-event", self._arrow_leave)
+
+    def _pointer_still(self, ev):
+        """True for crossings caused by the menu appearing under a resting pointer."""
+        at = getattr(self, "_opened_at_pointer", None)
+        if at is None:
+            return False
+        if (int(ev.x_root), int(ev.y_root)) == at:
+            return True
+        self._opened_at_pointer = None   # it moved: hover works from now on
+        return False
+
+    def _row_enter(self, _w, ev, lb, row):
+        if self._pointer_still(ev):
+            return False
+        self._last_crossing = ev.copy()
+        self._hover_row(lb, row)
+        return False
+
+    def _arrow_enter(self, _w, ev, lb, row):
+        if self._pointer_still(ev):
+            return False
+        self._last_crossing = ev.copy()
+        self._pointer_on_arrow = True
+        self._hover_row(lb, row)
+        if lb is self.main_list and row.has_jump and self.jump_app is not row.obj:
+            self._cancel_hover()
+            self.open_jump(row)
+        return False
+
+    def _arrow_leave(self, _w, ev):
+        if ev.detail != Gdk.NotifyType.INFERIOR:
+            self._pointer_on_arrow = False
+        return False
+
+    def _hover_row(self, lb, row):
+        """The pointer moved onto `row`: select it, and arm the Windows 7 hover actions."""
+        if lb.get_selected_row() is row:
+            return
+        lb.select_row(row)
+        self._cancel_hover()
+        ms = self.hover_ms
+        sub_open = bool(self.cascades)
+        if lb is self.places_list:
+            self._hover_icon = _gicon(row.obj.icon) if row.obj.icon else None
+            self.userpic.queue_draw()
+            if row.has_submenu and self.ctl.settings["hover_open"]:
+                self._hover_timer = GLib.timeout_add(ms, self._hover_fire, self._place_menu, row)
+            elif sub_open:
+                self._hover_timer = GLib.timeout_add(ms, self._hover_fire, self.close_cascades, 0)
+        elif lb is self.main_list:
+            # Resting on a program opens its Jump List; moving to one without closes it.
+            if sub_open:
+                self._hover_timer = GLib.timeout_add(ms, self._hover_fire, self.close_cascades, 0)
+            elif row.has_jump and self.jump_app is not row.obj:
+                self._hover_timer = GLib.timeout_add(ms * 2, self._hover_fire, self.open_jump, row)
+            elif not row.has_jump and self.jump_app is not None:
+                self._hover_timer = GLib.timeout_add(ms, self._hover_fire, self.close_jump)
+        elif sub_open:
+            self._hover_timer = GLib.timeout_add(ms, self._hover_fire, self.close_cascades, 0)
+
+    def _on_list_leave(self, lb, event):
+        if lb is self.places_list and event.detail != Gdk.NotifyType.INFERIOR:
+            self._hover_icon = None
+            self.userpic.queue_draw()
+        return False
+
+    def _hover_fire(self, fn, *args):
+        self._hover_timer = None
+        fn(*args)
+        return False
+
+    def _cancel_hover(self, *_):
+        if self._hover_timer:
+            GLib.source_remove(self._hover_timer)
+            self._hover_timer = None
+        return False
+
+    def _allbtn_enter(self, _w, ev):
+        if ev.mode != Gdk.CrossingMode.NORMAL:
+            return False        # caused by a menu grabbing or releasing the pointer
+        if self.ctl.settings["hover_open"] and self.left_stack.get_visible_child_name() == "main":
+            self._cancel_hover()
+            if self.ctl.settings["all_programs"] == "cascade":
+                if not (self.cascades and self.cascades[0].from_row is self.allbtn):
+                    self._hover_timer = GLib.timeout_add(self.hover_ms, self._hover_fire, self.open_all_cascade)
+            else:
+                self._hover_timer = GLib.timeout_add(self.hover_ms * 2, self._hover_fire, self.show_all_programs)
+        return False
+
+    def _allbtn_drag_motion(self, widget, ctx, x, y, t):
+        if self.left_stack.get_visible_child_name() != "main" and not self._hover_timer:
+            self._hover_timer = GLib.timeout_add(self.hover_ms, self._hover_fire, self.show_main)
+        Gdk.drag_status(ctx, 0, t)
+        return True
+
+    def _power_arrow_enter(self, _w, ev):
+        # Opening and closing the power menu grab and release the pointer, which sends
+        # the arrow more enter events: after the menu closes, resting on the arrow must
+        # not open it again until the pointer has left the arrow.
+        if ev.mode != Gdk.CrossingMode.NORMAL or getattr(self, "_power_open", None)                 or getattr(self, "_power_rearm", False):
+            return False
+        if self.ctl.settings["hover_open"]:
+            self._cancel_hover()
+            self.close_cascades(0)
+            self._hover_timer = GLib.timeout_add(self.hover_ms, self._hover_fire, self._power_menu,
+                                                 self.power_arrow)
+        return False
+
+    def _on_list_button(self, lb, event):
+        row = lb.get_row_at_y(int(event.y))
+        self._press_row = row
+        if event.type == Gdk.EventType.BUTTON_PRESS and event.button == 3 and isinstance(row, Row):
+            lb.select_row(row)
+            if self.ctl.settings["context_menus"]:
+                self._context_menu(row, event)
+            return True
+        return False
+
+    # ----------------------------------------------------------------- keyboard
+
+    def _on_key(self, _w, event):
+        key = event.keyval
+        if self.cascades:
+            return self.cascade_key(event)
+        focus = self.get_focus()
+        mode = self.ctl.settings["search_box"]
+        if mode != "normal" and focus is not self.entry:
+            if key in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab) and mode == "tab":
+                self.entry.grab_focus()
+                return True
+            uni = Gdk.keyval_to_unicode(key)
+            if uni and chr(uni).isprintable() and not chr(uni).isspace() and not (
+                    event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK)):
+                self._letter_select(chr(uni).lower())
+                return True
+        if key == Gdk.KEY_Escape:
+            if self.jump_app is not None:
+                row = self._jump_row
+                self.close_jump()
+                if row:
+                    row.grab_focus()
+            elif self.entry.get_text():
+                self.entry.set_text("")
+                self.entry.grab_focus()
+            elif self.left_stack.get_visible_child_name() == "all":
+                self.show_main()
+                self.entry.grab_focus()
+            else:
+                self.ctl.hide_menu()
+            return True
+        if focus is self.entry:
+            if key in (Gdk.KEY_Down, Gdk.KEY_Up, Gdk.KEY_Page_Down):
+                lb = self._current_left()
+                row = lb.get_selected_row() if self.entry.get_text() else None
+                rows = [r for r in lb.get_children() if isinstance(r, Row)]
+                if rows:
+                    if row is None or row not in rows:
+                        row = rows[0] if key != Gdk.KEY_Up else rows[-1]
+                    elif self.entry.get_text():
+                        i = rows.index(row) + (1 if key != Gdk.KEY_Up else -1)
+                        row = rows[max(0, min(len(rows) - 1, i))]
+                    lb.select_row(row)
+                    row.grab_focus()
+                return True
+            return False
+        # Typing anywhere searches, like Windows.
+        uni = Gdk.keyval_to_unicode(key)
+        if uni and chr(uni).isprintable() and not (event.state & (Gdk.ModifierType.CONTROL_MASK |
+                                                                  Gdk.ModifierType.MOD1_MASK)) \
+                and key != Gdk.KEY_space:
+            self.entry.grab_focus_without_selecting()
+            self.entry.set_position(-1)
+            return self.entry.event(event)
+        if key == Gdk.KEY_BackSpace and self.entry.get_text():
+            self.entry.grab_focus_without_selecting()
+            self.entry.set_position(-1)
+            return self.entry.event(event)
+        return False
+
+    def _focus_first_item(self):
+        lb = self._current_left()
+        rows = [r for r in lb.get_children() if isinstance(r, Row) and r.get_selectable()]
+        if rows:
+            lb.select_row(rows[0])
+            rows[0].grab_focus()
+        else:
+            self.set_focus(None)
+
+    def _letter_select(self, ch):
+        """"Tab to select" / no search box: a letter picks the next item starting with it
+        (and opens it if it is the only one), like the classic Start menu."""
+        focus = self.get_focus()
+        lb = focus.get_parent() if isinstance(focus, Row) else self._current_left()
+        lists = [lb] + [x for x in (self.main_list, self.places_list) if x is not lb]
+        hits = []
+        for l_ in lists:
+            hits = [r for r in l_.get_children() if isinstance(r, Row) and r.get_selectable()
+                    and r.label.get_text().lower().startswith(ch)]
+            if hits:
+                lb = l_
+                break
+        if not hits:
+            return
+        cur = lb.get_selected_row()
+        nxt = hits[(hits.index(cur) + 1) % len(hits)] if cur in hits else hits[0]
+        lb.select_row(nxt)
+        nxt.grab_focus()
+        if len(hits) == 1:
+            self._on_row_activated(lb, nxt)
+
+    def open_all_programs(self):
+        """Controls action "All Programs": the menu opens straight into it."""
+        if self.ctl.settings["all_programs"] == "cascade":
+            self.open_all_cascade(select_first=True)
+        else:
+            self.show_all_programs()
+            self._focus_list(self.all_list)
+
+    def _current_left(self):
+        return {"main": self.main_list, "all": self.all_list,
+                "search": self.search_list}[self.left_stack.get_visible_child_name()]
+
+    def _on_list_key(self, lb, event):
+        key = event.keyval
+        row = lb.get_selected_row()
+        if key in (Gdk.KEY_Menu,) or (key == Gdk.KEY_F10 and event.state & Gdk.ModifierType.SHIFT_MASK):
+            if isinstance(row, Row):
+                self._context_menu(row, None)
+            return True
+        if key in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
+            if lb is self.all_list and isinstance(row, Row) and row.kind == "folder":
+                self.toggle_folder(row, expand=True)
+                return True
+            if isinstance(row, Row) and row.has_jump:
+                self.open_jump(row, focus=True)
+                return True
+            if lb is self.places_list and isinstance(row, Row) and row.has_submenu:
+                self._place_menu(row, select_first=True)
+                return True
+            if lb is not self.places_list and lb is not self.jump_list:
+                self._focus_list(self.places_list)
+                return True
+        if key in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
+            if lb is self.jump_list:
+                back = self._jump_row
+                self.close_jump()
+                if back:
+                    back.grab_focus()
+                return True
+            if lb is self.all_list and isinstance(row, Row):
+                if row.kind == "folder" and row.obj.key in self.expanded:
+                    self.toggle_folder(row, expand=False)
+                    return True
+                parent = self._parent_folder_row(row)
+                if parent:
+                    self.toggle_folder(parent, expand=False)
+                    return True
+            if lb is self.places_list:
+                self._focus_list(self._current_left())
+                return True
+        return False
+
+    def _focus_list(self, lb):
+        row = lb.get_selected_row()
+        rows = [r for r in lb.get_children() if isinstance(r, Row)]
+        if row is None and rows:
+            row = rows[0]
+        if row:
+            lb.select_row(row)
+            row.grab_focus()
+
+    def _parent_folder_row(self, row):
+        rows = self.all_list.get_children()
+        i = rows.index(row)
+        indent = row.indent
+        for r in reversed(rows[:i]):
+            if isinstance(r, Row) and r.kind == "folder" and r.indent < indent:
+                return r
+        return None
+
+    # ----------------------------------------------------------------- context menus
+
+    def _popup_menu(self, track=True):
+        menu = Gtk.Menu()
+        _css(menu, "wsm-popup", "wsm-popup-" + self.STYLE)
+        menu.attach_to_widget(self, None)
+        if track:
+            self._popups += 1
+            self._open_menus.append(menu)
+            menu.connect("deactivate", self._popup_closed)
+        return menu
+
+    def _popup_closed(self, menu):
+        if menu in self._open_menus:
+            self._open_menus.remove(menu)
+        self._popups = max(0, self._popups - 1)
+        GLib.timeout_add(150, self._check_focus)
+
+    def _menuitem(self, text, icon, cb):
+        mi = Gtk.MenuItem()
+        box = Gtk.Box(spacing=8)
+        if icon is not None:
+            box.pack_start(_icon(icon, 16), False, False, 0)
+        box.pack_start(_label(text), True, True, 0)
+        mi.add(box)
+        if cb:
+            mi.connect("activate", cb)
+        return mi
+
+    def _context_menu(self, row, event):
+        menu = self._popup_menu()
+        st = self.ctl.state
+        if row.kind == "app":
+            app = row.obj
+            menu.append(self._menuitem("Open", None, lambda *_: self.launch(app)))
+            menu.append(Gtk.SeparatorMenuItem())
+            if app.id in st.pinned:
+                menu.append(self._menuitem("Unpin from Start Menu", None,
+                                           lambda *_: (st.unpin(app.id), self.rebuild_main())))
+            else:
+                menu.append(self._menuitem("Pin to Start Menu", None,
+                                           lambda *_: (st.pin(app.id), self.rebuild_main())))
+            if row.extra == "recent":
+                menu.append(self._menuitem("Remove from this list", None, lambda *_: self._remove_recent(app)))
+            menu.append(Gtk.SeparatorMenuItem())
+            menu.append(self._menuitem("Send to Desktop (create shortcut)", None,
+                                       lambda *_: self._send_to_desktop(app)))
+            exe = apps_mod.executable_path(app)
+            if exe:
+                menu.append(self._menuitem("Open file location", None,
+                                           lambda *_: (self.ctl.hide_menu(), places.show_in_folder(exe))))
+            if app.id.startswith("winnux-") and shutil.which(PROGRAMS_AND_FEATURES):
+                menu.append(self._menuitem("Uninstall", None,
+                                           lambda *_: (self.ctl.hide_menu(),
+                                                       places.spawn([PROGRAMS_AND_FEATURES]))))
+        elif row.kind == "jump":
+            app, (uri, pinned) = row.obj, row.extra
+            menu.append(self._menuitem("Open", None, lambda *_: self.activate(row)))
+            if pinned:
+                menu.append(self._menuitem("Unpin from this list", None, lambda *_: self._jump_pin(app, uri, False)))
+            else:
+                menu.append(self._menuitem("Pin to this list", None, lambda *_: self._jump_pin(app, uri, True)))
+                menu.append(self._menuitem("Remove from this list", None, lambda *_: self._jump_remove(app, uri)))
+            if uri.startswith("file://"):
+                path = Gio.File.new_for_uri(uri).get_path()
+                menu.append(self._menuitem("Open file location", None,
+                                           lambda *_: (self.ctl.hide_menu(), places.show_in_folder(path))))
+        elif row.kind == "file":
+            menu.append(self._menuitem("Open", None, lambda *_: self.activate(row)))
+            path = Gio.File.new_for_uri(row.obj).get_path()
+            if path:
+                menu.append(self._menuitem("Open file location", None,
+                                           lambda *_: (self.ctl.hide_menu(), places.show_in_folder(path))))
+        elif row.kind == "place":
+            menu.append(self._menuitem("Open", None, lambda *_: self.activate(row)))
+            menu.append(Gtk.SeparatorMenuItem())
+            menu.append(self._menuitem("Customize...", None,
+                                       lambda *_: (self.ctl.hide_menu(), self.ctl.open_settings())))
+        elif row.kind == "folder":
+            label = "Collapse" if row.obj.key in self.expanded else "Expand"
+            menu.append(self._menuitem(label, None, lambda *_: self.toggle_folder(row)))
+        else:
+            return
+        menu.show_all()
+        if event is not None:
+            menu.popup_at_pointer(event)
+        else:
+            menu.popup_at_widget(row, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
+    def _remove_recent(self, app):
+        self.ctl.state.hidden_recent.add(app.id)
+        self.ctl.state.usage.pop(app.id, None)
+        self.ctl.state.save()
+        self.rebuild_main()
+
+    def _jump_pin(self, app, uri, pin):
+        st = self.ctl.state
+        pins = st.jump_pins.setdefault(app.id, [])
+        if pin and uri not in pins:
+            pins.insert(0, uri)
+        elif not pin and uri in pins:
+            pins.remove(uri)
+        if not pins:
+            st.jump_pins.pop(app.id, None)
+        st.save()
+        self._refresh_jump(app)
+
+    def _jump_remove(self, app, uri):
+        self.ctl.state.jump_hidden.add(uri)
+        self.ctl.state.save()
+        self._refresh_jump(app)
+
+    def _refresh_jump(self, app):
+        row = self._jump_row
+        self.jump_app = None
+        if row is not None:
+            self.open_jump(row)
+
+    def _send_to_desktop(self, app):
+        src = app.info.get_filename()
+        desk = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP) or os.path.expanduser("~/Desktop")
+        if not src:
+            return
+        os.makedirs(desk, exist_ok=True)
+        dst = os.path.join(desk, os.path.basename(src))
+        try:
+            shutil.copyfile(src, dst)
+            os.chmod(dst, 0o755)
+            Gio.File.new_for_path(dst).set_attribute_string(
+                "metadata::trusted", "true", Gio.FileQueryInfoFlags.NONE, None)
+        except (OSError, GLib.Error) as e:
+            print("winnux-startmenu: desktop shortcut failed: %s" % e)
+
+    def _power_menu(self, widget):
+        self._cancel_hover()
+        if getattr(self, "_power_open", None) is not None and self._power_open.get_visible():
+            return
+        if self._power_actions is None:
+            self._power_actions = session.available()
+        menu = self._popup_menu()
+        default = self.ctl.settings["power_button"]
+        groups = [("switch_user", "logoff", "lock"), ("restart", "sleep", "hibernate", "shutdown")]
+        for gi_, group in enumerate(groups):
+            items = [a for a in group if a in self._power_actions and a != default]
+            if gi_ and items and menu.get_children():
+                menu.append(Gtk.SeparatorMenuItem())
+            for a in items:
+                menu.append(self._menuitem(session.LABELS[a], None, lambda _w, act=a: self.power(act)))
+        menu.show_all()
+        self._power_open = menu
+        menu.connect("deactivate", self._power_closed)
+        menu.popup_at_widget(widget, Gdk.Gravity.NORTH_EAST, Gdk.Gravity.NORTH_WEST, self._trigger())
+
+    def _power_closed(self, _menu):
+        self._power_open = None
+        self._power_rearm = True
+
+    def _power_arrow_leave(self, w, ev):
+        self._cancel_hover()
+        # When the power menu releases the pointer, X reports a leave and an enter here
+        # although the pointer never moved; only a real move off the arrow re-arms it.
+        if ev.mode == Gdk.CrossingMode.NORMAL and not _pointer_inside(w):
+            self._power_rearm = False
+        return False
+
+    # ----------------------------------------------------------------- drag and drop
+
+    def _drag_begin(self, lb, ctx):
+        row = self._press_row
+        if not isinstance(row, Row) or row.kind != "app" or not self.ctl.settings["drag_drop"]:
+            self._drag_app = None
+            Gtk.drag_cancel(ctx)
+            return
+        self._drag_app = row.obj
+        self._popups += 1        # don't vanish while the pointer is grabbed
+        if row.obj.icon:
+            Gtk.drag_set_icon_gicon(ctx, row.obj.icon, 16, 16)
+
+    def _drag_data_get(self, lb, ctx, data, info, t):
+        app = getattr(self, "_drag_app", None)
+        if app is None:
+            return
+        if info == 0:
+            data.set(data.get_target(), 8, app.id.encode())
+        else:
+            fn = app.info.get_filename()
+            if fn:
+                data.set_uris([Gio.File.new_for_path(fn).get_uri()])
+
+    def _drag_end(self, lb, ctx):
+        if getattr(self, "_drag_app", None) is not None:
+            self._popups = max(0, self._popups - 1)
+        self._drag_app = None
+        GLib.timeout_add(200, self._check_focus)
+
+    def _drop_on_main(self, lb, ctx, x, y, data, info, t):
+        app_id = data.get_data().decode(errors="replace") if data.get_data() else ""
+        if not self.ctl.catalog.get(app_id):
+            return
+        pinned = [r for r in lb.get_children() if isinstance(r, Row) and r.extra == "pinned"]
+        index = len(pinned)
+        for i, r in enumerate(pinned):
+            a = r.get_allocation()
+            if y < a.y + a.height / 2:
+                index = i
+                break
+        st = self.ctl.state
+        if app_id in st.pinned and st.pinned.index(app_id) < index:
+            index -= 1
+        st.pin(app_id, index)
+        self.rebuild_main()
+
+    # ----------------------------------------------------------------- user picture
+
+    def _draw_userpic(self, area, cr):
+        import math
+        w, h = area.get_allocated_width(), area.get_allocated_height()
+        size = min(w, h)
+        cx, cy, r = w / 2, h / 2, size / 2
+        cr.arc(cx, cy, r, 0, 2 * math.pi)
+        cr.clip()
+        if self._hover_icon is not None:
+            acc = self.ctl.settings["accent"].lstrip("#")
+            cr.set_source_rgba(int(acc[0:2], 16) / 255, int(acc[2:4], 16) / 255, int(acc[4:6], 16) / 255, 0.9)
+            cr.paint()
+            pix = _load_icon(self._hover_icon, 36)
+            if pix:
+                Gdk.cairo_set_source_pixbuf(cr, pix, cx - pix.get_width() / 2, cy - pix.get_height() / 2)
+                cr.paint()
+            return False
+        if self._user_pixbuf is None:
+            path = places.user_picture()
+            pix = None
+            if path:
+                try:
+                    pix = GdkPixbuf.Pixbuf.new_from_file(path)
+                except GLib.Error:
+                    pix = None
+            self._user_pixbuf = _cover(pix, size) if pix else False
+        if self._user_pixbuf:
+            Gdk.cairo_set_source_pixbuf(cr, self._user_pixbuf, cx - size / 2, cy - size / 2)
+            cr.paint()
+        else:
+            dark = self.ctl.settings["theme"] == "dark"
+            cr.set_source_rgba(1, 1, 1, 0.16) if dark else cr.set_source_rgba(0, 0, 0, 0.12)
+            cr.paint()
+            pix = _load_icon(Gio.ThemedIcon.new("avatar-default-symbolic"), 34, dark)
+            if pix:
+                Gdk.cairo_set_source_pixbuf(cr, pix, cx - pix.get_width() / 2, cy - pix.get_height() / 2)
+                cr.paint()
+        return False
+
+    # ----------------------------------------------------------------- show / hide
+
+    def popup(self, anchor=None):
+        self._recent_cache = None
+        self.reset_view()
+        self.rebuild_main()
+        self._place(anchor)
+        self._opened_at_pointer = self._pointer_position()
+        self._start_animation()
+        self.show()
+        self.main_list.unselect_all()
+        self.present_with_time(self._server_time())
+        self.play_sound("menu-popup")
+        if self.ctl.settings["search_box"] == "normal":
+            self.entry.grab_focus()
+        else:
+            self._focus_first_item()      # Tab to select / no search box: keys pick items
+        gdkwin = self.get_window()
+        if gdkwin is not None:
+            gdkwin.focus(self._server_time())
+        if self.ctl.settings["search_files"]:
+            self.files.ensure()
+
+    @staticmethod
+    def _pointer_position():
+        try:
+            seat = Gdk.Display.get_default().get_default_seat()
+            _scr, x, y = seat.get_pointer().get_position()
+            return (int(x), int(y))
+        except Exception:
+            return None
+
+    def _server_time(self):
+        t = Gtk.get_current_event_time()
+        if t:
+            return t
+        win = self.get_window()
+        try:
+            gi.require_version("GdkX11", "3.0")
+            from gi.repository import GdkX11
+            if win is not None and isinstance(win, GdkX11.X11Window):
+                return GdkX11.x11_get_server_time(win)
+        except (ValueError, ImportError):
+            pass
+        return 0
+
+    def reset_view(self):
+        self._cancel_hover()
+        self.close_jump()
+        if self.entry.get_text():
+            self.entry.set_text("")
+        if self._search_timer:
+            GLib.source_remove(self._search_timer)
+            self._search_timer = None
+        self.show_main()
+        self._hover_icon = None
+        for lb in (self.main_list, self.places_list, self.all_list, self.search_list):
+            lb.unselect_all()
+
+    def _start_animation(self):
+        """Fade in, or slide in from the panel edge (Open-Shell's menu animation)."""
+        s = self.ctl.settings
+        if self._anim:
+            GLib.source_remove(self._anim)
+            self._anim = None
+        kind, ms = s["animation"], s["animation_ms"]
+        if kind == "random":
+            import random
+            kind = random.choice(("fade", "slide"))
+        if kind == "none" or ms <= 0 or not self.composited:
+            self.set_opacity(1.0)
+            return
+        self.set_opacity(0.0)
+        x, y = self._win_pos
+        dx, dy = {"bottom": (0, 18), "top": (0, -18), "left": (-18, 0), "right": (18, 0)}.get(self._edge, (0, 18))
+        if kind != "slide" or self.layer_shell:
+            dx = dy = 0
+        start = time.monotonic()
+        if dx or dy:
+            self.move(x + dx, y + dy)
+
+        def step():
+            t = min(1.0, (time.monotonic() - start) * 1000.0 / ms)
+            e = 1 - (1 - t) ** 3            # ease out
+            self.set_opacity(e)
+            if dx or dy:
+                self.move(int(x + dx * (1 - e)), int(y + dy * (1 - e)))
+            if t >= 1.0:
+                self._anim = None
+                return False
+            return True
+        self._anim = GLib.timeout_add(12, step)
+
+    def conceal(self):
+        self.close_cascades(0)
+        if self._anim:
+            GLib.source_remove(self._anim)
+            self._anim = None
+        for m in list(self._open_menus):
+            m.popdown()
+        self._hidden_at = time.monotonic()
+        self.hide()
+        self.reset_view()
+
+    @property
+    def recently_hidden(self):
+        return time.monotonic() - self._hidden_at < 0.35
+
+    def _on_focus_out(self, *_):
+        GLib.timeout_add(120, self._check_focus)
+        return False
+
+    def _check_focus(self):
+        if self.get_visible() and not self.is_active() and self._popups == 0 \
+                and not self.ctl.dialog_open():
+            self.ctl.hide_menu()
+        return False
+
+    def _place(self, anchor):
+        display = Gdk.Display.get_default()
+        mon = None
+        if anchor:
+            mon = display.get_monitor_at_point(int(anchor.get("x", 0)), int(anchor.get("y", 0)))
+        if mon is None:
+            mon = display.get_primary_monitor() or display.get_monitor(0)
+        geo, wa = mon.get_geometry(), mon.get_workarea()
+        self._monitor = mon
+        w, h = self.menu_size()
+        edge = (anchor or {}).get("edge")
+        if edge not in ("top", "bottom", "left", "right"):
+            if wa.y + wa.height < geo.y + geo.height:
+                edge = "bottom"
+            elif wa.y > geo.y:
+                edge = "top"
+            elif wa.x > geo.x:
+                edge = "left"
+            elif wa.x + wa.width < geo.x + geo.width:
+                edge = "right"
+            else:
+                edge = "bottom"
+        ax = anchor.get("x", wa.x) if anchor else None
+        ay = anchor.get("y", wa.y) if anchor else None
+        aw = anchor.get("w", 0) if anchor else 0
+        ah = anchor.get("h", 0) if anchor else 0
+        if edge == "bottom":
+            x = ax if anchor else wa.x
+            y = (ay if anchor else wa.y + wa.height) - h
+        elif edge == "top":
+            x = ax if anchor else wa.x
+            y = (ay + ah) if anchor else wa.y
+        elif edge == "left":
+            x = (ax + aw) if anchor else wa.x
+            y = ay if anchor else wa.y + wa.height - h
+        else:
+            x = (ax - w) if anchor else wa.x + wa.width - w
+            y = ay if anchor else wa.y + wa.height - h
+        # Keep it inside the usable area (never under a panel).
+        bx0, by0 = (wa.x, wa.y) if not anchor else (geo.x, geo.y)
+        bx1, by1 = (wa.x + wa.width, wa.y + wa.height) if not anchor else (geo.x + geo.width, geo.y + geo.height)
+        x = int(max(bx0, min(x, bx1 - w)))
+        y = int(max(by0, min(y, by1 - h)))
+        self._win_pos, self._edge = (x, y), edge
+        if self.layer_shell:
+            LS = self.layer_shell
+            LS.set_monitor(self, mon)
+            LS.set_anchor(self, LS.Edge.LEFT, True)
+            LS.set_anchor(self, LS.Edge.TOP, True)
+            LS.set_margin(self, LS.Edge.LEFT, x - geo.x)
+            LS.set_margin(self, LS.Edge.TOP, y - geo.y)
+        else:
+            self.move(x, y)
+
+    @staticmethod
+    def _clear(lb):
+        _clear_list(lb)
+
+
+# ---------------------------------------------------------------------- helpers
+
+def _pointer_inside(widget):
+    """Whether the pointer really is over `widget` (crossing events can say otherwise)."""
+    win = widget.get_window()
+    seat = Gdk.Display.get_default().get_default_seat() if Gdk.Display.get_default() else None
+    if win is None or seat is None:
+        return False
+    _w, x, y, _m = win.get_device_position(seat.get_pointer())
+    a = widget.get_allocation()
+    return a.x <= x < a.x + a.width and a.y <= y < a.y + a.height
+
+
+def web_search_uri(template, query):
+    q = GLib.uri_escape_string(query, None, False)
+    return template.replace("%s", q) if "%s" in template else template + q
+
+
+def _short_name(uri):
+    from .recent import _display_name
+    return _display_name(uri)
+
+
+def _tip(uri):
+    f = Gio.File.new_for_uri(uri)
+    return f.get_path() or uri
+
+
+def _gicon_for_uri(uri):
+    f = Gio.File.new_for_uri(uri)
+    path = f.get_path()
+    if path:
+        return gicon_for_path(path + ("/" if os.path.isdir(path) else ""))
+    return Gio.ThemedIcon.new("text-x-generic")
+
+
+def _load_icon(gicon, size, light_symbolic=True):
+    theme_ = Gtk.IconTheme.get_default()
+    info = theme_.lookup_by_gicon(gicon, size, Gtk.IconLookupFlags.FORCE_SIZE)
+    if info is None:
+        return None
+    try:
+        if info.is_symbolic():
+            fg = Gdk.RGBA()
+            fg.parse("#ffffff" if light_symbolic else "#303030")
+            pix, _ = info.load_symbolic(fg, None, None, None)
+            return pix
+        return info.load_icon()
+    except GLib.Error:
+        return None
+
+
+def _cover(pix, size):
+    w, h = pix.get_width(), pix.get_height()
+    scale = size / min(w, h)
+    nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
+    scaled = pix.scale_simple(nw, nh, GdkPixbuf.InterpType.BILINEAR)
+    x, y = (nw - size) // 2, (nh - size) // 2
+    return scaled.new_subpixbuf(x, y, min(size, nw), min(size, nh))

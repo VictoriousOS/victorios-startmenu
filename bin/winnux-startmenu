@@ -1,0 +1,21 @@
+#!/usr/bin/python3 -I
+import glob
+import os
+import sys
+
+sys.path.insert(0, "/usr/lib/winnux-startmenu")
+
+# The menu must sit exactly at the Start button. Wayland lets a program choose its
+# position only through layer-shell (KDE, wlroots compositors). GNOME has no layer-shell,
+# so there, or without the layer-shell library, run the menu under XWayland.
+if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY") and "GDK_BACKEND" not in os.environ:
+    de = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
+    layer_shell_de = any(d in de for d in ("KDE", "SWAY", "HYPRLAND", "WAYFIRE", "LABWC", "NIRI", "RIVER"))
+    have_ls = bool(glob.glob("/usr/lib/*/girepository-1.0/GtkLayerShell-0.1.typelib")
+                   or glob.glob("/usr/lib/girepository-1.0/GtkLayerShell-0.1.typelib"))
+    if not (layer_shell_de and have_ls):
+        os.environ["GDK_BACKEND"] = "x11"
+
+from winnux_startmenu.app import main  # noqa: E402
+
+sys.exit(main())

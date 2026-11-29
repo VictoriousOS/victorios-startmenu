@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "deconfigure" ]; then
+    # Hand every user's Super key and panel menu back to their desktop while our code
+    # is still here to read what it changed.
+    /usr/libexec/winnux-startmenu/revert-all || true
+    pkill -f '/usr/bin/winnux-startmenu( |$)' >/dev/null 2>&1 || true
+fi
+exit 0

@@ -1,0 +1,7 @@
+{
+  "uuid": "winnux-startmenu-legacy@winnux",
+  "name": "Winnux Start Menu",
+  "description": "A Start button and the Super key for the Winnux Start menu (Windows 7 layout, Windows 10 look).",
+  "shell-version": ["40", "41", "42", "43", "44"],
+  "url": "https://github.com/winnux/winnux-startmenu"
+}

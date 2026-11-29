@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="body" cx="50%" cy="62%" r="58%">
+      <stop offset="0" stop-color="#5fd0ff"/>
+      <stop offset="0.55" stop-color="#1a6fc4"/>
+      <stop offset="1" stop-color="#0b2f66"/>
+    </radialGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="32" cy="32" r="30" fill="#061a3a"/>
+  <circle cx="32" cy="32" r="28.5" fill="url(#body)"/>
+  <circle cx="32" cy="36" r="20" fill="url(#glow)"/>
+  <rect x="19" y="21" width="26" height="4.5" rx="2" fill="#ffffff"/>
+  <rect x="19" y="30" width="19" height="4.5" rx="2" fill="#ffffff"/>
+  <rect x="19" y="39" width="23" height="4.5" rx="2" fill="#ffffff"/>
+  <ellipse cx="32" cy="17" rx="21" ry="12" fill="url(#gloss)"/>
+  <circle cx="32" cy="32" r="28.5" fill="none" stroke="#9fe0ff" stroke-opacity="0.6" stroke-width="1.2"/>
+</svg>

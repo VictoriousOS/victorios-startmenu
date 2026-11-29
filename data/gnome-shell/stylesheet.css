@@ -1,0 +1,7 @@
+.winnux-start-button { padding: 0 10px; }
+.winnux-start-button:active, .winnux-start-button:hover { background-color: rgba(255, 255, 255, 0.16); }
+.winnux-start-icon { icon-size: 18px; }
+.winnux-start-image { icon-size: 22px; }
+.winnux-start-aero { icon-size: 26px; }
+.winnux-start-button-aero { padding: 0 6px; }
+.winnux-start-label { font-weight: bold; padding-left: 5px; }

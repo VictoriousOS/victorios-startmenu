@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Start Menu Settings
+GenericName=Customize the Start menu
+Comment=Change how the Winnux Start menu looks and behaves
+Exec=winnux-startmenu-settings
+Icon=winnux-start
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=start;menu;taskbar;pinned;recent;jump;super;windows;key;

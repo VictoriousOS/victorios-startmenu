@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Winnux Start Menu
+Comment=Keeps the Start menu ready to open instantly
+Exec=winnux-startmenu --background
+Icon=winnux-start
+NoDisplay=true
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-AutoRestart=true
+X-GNOME-Autostart-Phase=Applications
+X-KDE-autostart-phase=2
+OnlyShowIn=GNOME;Unity;KDE;XFCE;MATE;X-Cinnamon;LXQt;LXDE;Budgie;Pantheon;

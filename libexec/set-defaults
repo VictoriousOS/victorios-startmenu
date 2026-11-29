@@ -1,0 +1,48 @@
+#!/usr/bin/python3 -I
+"""Setup's configure step (runs as root): write the all-users defaults.
+   set-defaults [--theme dark|light] [--super yes|no] [--jumplists yes|no]
+                [--style win7|classic|classic2]"""
+import json
+import os
+import sys
+
+PATH = "/etc/winnux-startmenu/defaults.json"
+
+
+def main(argv):
+    try:
+        with open(PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, ValueError):
+        data = {}
+    it = iter(argv)
+    for opt in it:
+        val = next(it, None)
+        if val is None:
+            print("missing value for %s" % opt, file=sys.stderr)
+            return 2
+        if opt == "--theme" and val in ("dark", "light"):
+            data["theme"] = val
+        elif opt == "--super" and val in ("yes", "no"):
+            data["super_key"] = "startmenu" if val == "yes" else "desktop"
+        elif opt == "--jumplists" and val in ("yes", "no"):
+            data["jumplists"] = val == "yes"
+        elif opt == "--style" and val in ("win7", "classic", "classic2"):
+            data["style"] = val
+        else:
+            print("bad option %s %s" % (opt, val), file=sys.stderr)
+            return 2
+    os.makedirs(os.path.dirname(PATH), mode=0o755, exist_ok=True)
+    tmp = PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, PATH)
+    print("Start menu defaults: %s" % json.dumps(data, sort_keys=True))
+    return 0
+
+
+sys.exit(main(sys.argv[1:]))

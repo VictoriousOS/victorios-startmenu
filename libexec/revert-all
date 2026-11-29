@@ -1,0 +1,21 @@
+#!/bin/sh
+# Package removal (runs as root from prerm): give every user's Super key and panel menu
+# back to their desktop, using what integration.json recorded. Users with a running
+# session are reverted on their own session bus; the others on a private one.
+LIB=/usr/lib/winnux-startmenu
+# dpkg runs us with a minimal PATH; the desktop tools may live anywhere on the usual one.
+P=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+getent passwd | while IFS=: read -r user _ uid _ _ home _; do
+    [ -f "$home/.config/winnux-startmenu/integration.json" ] || continue
+    [ "$uid" -ge 1000 ] 2>/dev/null || [ "$uid" -eq 0 ] || continue
+    code="import sys; sys.path.insert(0, '$LIB'); from winnux_startmenu import integrate; print(integrate.revert())"
+    if [ -S "/run/user/$uid/bus" ]; then
+        timeout 60 runuser -u "$user" -- env PATH="$P" HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" python3 -I -c "$code" || true
+    elif command -v dbus-run-session >/dev/null 2>&1; then
+        timeout 60 runuser -u "$user" -- env PATH="$P" HOME="$home" dbus-run-session -- python3 -I -c "$code" || true
+    else
+        timeout 60 runuser -u "$user" -- env PATH="$P" HOME="$home" python3 -I -c "$code" || true
+    fi
+done
+exit 0
