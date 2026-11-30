@@ -43,7 +43,7 @@ WINNUX_DIRS = ("/usr/local/share/desktop-directories", "/usr/share/desktop-direc
 
 # First-run "recent programs", so a new menu isn't empty (first installed one of each wins).
 SEED = (
-    ("org.gnome.Nautilus", "nemo", "org.kde.dolphin", "caja", "thunar", "pcmanfm-qt", "pcmanfm"),
+    ("io.github.tcgm.WinnuxExplorer", "org.gnome.Nautilus", "nemo", "org.kde.dolphin", "caja", "thunar", "pcmanfm-qt", "pcmanfm"),
     ("org.gnome.Terminal", "org.gnome.Console", "org.kde.konsole", "xfce4-terminal",
      "mate-terminal", "gnome-terminal", "qterminal", "lxterminal", "xterm"),
     ("org.gnome.TextEditor", "org.gnome.gedit", "gedit", "org.xfce.mousepad", "xed",
