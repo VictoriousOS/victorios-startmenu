@@ -70,11 +70,15 @@ def _first(*cmds):
     return None
 
 
+# The VictoriOS Control Panel (Windows 7 style, for KDE Plasma), when it is installed.
+VICTORIOS_CONTROL = "victorios-control"
+
+
 def control_panel_cmd():
     if _de("CINNAMON"):
         c = _first(["cinnamon-settings"])
     elif _de("KDE"):
-        c = _first(["systemsettings"], ["systemsettings5"])
+        c = _first([VICTORIOS_CONTROL], ["systemsettings"], ["systemsettings5"])
     elif _de("XFCE"):
         c = _first(["xfce4-settings-manager"])
     elif _de("MATE"):
@@ -91,7 +95,8 @@ def control_panel_cmd():
 
 def devices_cmd():
     if _de("KDE"):
-        c = _first(["kcmshell6", "kcm_printer_manager"], ["kcmshell5", "kcm_printer_manager"])
+        c = _first([VICTORIOS_CONTROL, "devices"], ["kcmshell6", "kcm_printer_manager"],
+                   ["kcmshell5", "kcm_printer_manager"])
         if c:
             return c
     if _de("GNOME", "UNITY", "BUDGIE") and shutil.which("gnome-control-center"):
@@ -105,7 +110,8 @@ def default_programs_cmd():
     if _de("CINNAMON"):
         c = _first(["cinnamon-settings", "default"])
     elif _de("KDE"):
-        c = _first(["kcmshell6", "kcm_componentchooser"], ["kcmshell5", "componentchooser"])
+        c = _first([VICTORIOS_CONTROL, "--applet", "defaults"], ["kcmshell6", "kcm_componentchooser"],
+                   ["kcmshell5", "componentchooser"])
     elif _de("XFCE"):
         c = _first(["xfce4-mime-settings"])
     elif _de("MATE"):
