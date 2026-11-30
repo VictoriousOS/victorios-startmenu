@@ -25,7 +25,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
 from . import apps as apps_mod  # noqa: E402
-from . import entries, places, session, theme  # noqa: E402
+from . import entries, places, plasma_panels, session, theme  # noqa: E402
 from .cascade import CascadeHost  # noqa: E402
 from .recent import FileIndex, Recent, gicon_for_path  # noqa: E402
 from .widgets import HeaderRow, Row, SepRow  # noqa: E402
@@ -54,6 +54,7 @@ class StartMenu(CascadeHost, Gtk.Window):
         Gtk.Window.__init__(self, type=Gtk.WindowType.TOPLEVEL)
         self._init_cascades()
         self._monitor = None
+        self.workarea = None
         self._anim = None
         self._edge = "bottom"
         self.ctl = ctl                      # the Application: settings, state, catalog, hide()
@@ -1384,8 +1385,15 @@ class StartMenu(CascadeHost, Gtk.Window):
             mon = display.get_primary_monitor() or display.get_monitor(0)
         geo, wa = mon.get_geometry(), mon.get_workarea()
         self._monitor = mon
-        w, h = self.menu_size()
         edge = (anchor or {}).get("edge")
+        if _rect(wa) == _rect(geo) and plasma_panels.is_plasma():
+            # Wayland: GTK can't see the work area, so ask Plasma where its panels are
+            area, panel_edge = plasma_panels.workarea(_rect(geo))
+            wa = Gdk.Rectangle()
+            wa.x, wa.y, wa.width, wa.height = area
+            edge = edge or panel_edge
+        self.workarea = wa                  # for menu_size and the submenus
+        w, h = self.menu_size()
         if edge not in ("top", "bottom", "left", "right"):
             if wa.y + wa.height < geo.y + geo.height:
                 edge = "bottom"
@@ -1422,6 +1430,8 @@ class StartMenu(CascadeHost, Gtk.Window):
         if self.layer_shell:
             LS = self.layer_shell
             LS.set_monitor(self, mon)
+            # margins from the monitor's corner, not from beside the panels' exclusive zones
+            LS.set_exclusive_zone(self, -1)
             LS.set_anchor(self, LS.Edge.LEFT, True)
             LS.set_anchor(self, LS.Edge.TOP, True)
             LS.set_margin(self, LS.Edge.LEFT, x - geo.x)
@@ -1435,6 +1445,10 @@ class StartMenu(CascadeHost, Gtk.Window):
 
 
 # ---------------------------------------------------------------------- helpers
+
+def _rect(r):
+    return (r.x, r.y, r.width, r.height)
+
 
 def _pointer_inside(widget):
     """Whether the pointer really is over `widget` (crossing events can say otherwise)."""

@@ -187,6 +187,22 @@ assert "cannot find" not in (resolve_and_run("\"unterminated") or "cannot find")
 print("ok")
 '"'" || fail "run box"
 
+step "Plasma panels (where the menu opens on Wayland)"
+su ci-bob -s /bin/sh -c "cd /tmp && python3 -I -c '$LIB"'
+from winnux_startmenu import plasma_panels as pp
+# a 40 px taskbar at the bottom of the first of two 1920x1080 screens, a floating one on top
+# of the second, and an auto-hiding one that takes no space
+found = pp.parse("bottom,40,0,0,0,1920,1080,none;top,30,1,1920,0,1920,1080,none;left,44,0,0,0,1920,1080,autohide")
+assert len(found) == 2, found
+assert pp.workarea((0, 0, 1920, 1080), found) == ((0, 0, 1920, 1040), "bottom")
+assert pp.workarea((1920, 0, 1920, 1080), found) == ((1920, 46, 1920, 1034), "top")
+assert pp.workarea((1921, 0, 1919, 1080), found)[1] == "top"      # rounding on scaled screens
+assert pp.workarea((0, 1080, 800, 600), found) == ((0, 1080, 800, 600), None)
+assert pp.parse("") == [] and pp.parse("garbage") == []
+assert pp.panels() == []          # no Plasma here: nothing, and no error
+print("ok")
+'"'" || fail "plasma panels"
+
 step "Setup defaults (all users)"
 /usr/libexec/winnux-startmenu/set-defaults --theme light --super no
 /usr/libexec/winnux-startmenu/set-defaults --bogus x && fail "set-defaults accepted a bad option"

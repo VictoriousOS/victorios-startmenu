@@ -147,7 +147,7 @@ class ClassicMenu(StartMenu):
         self.rebuild_main()
 
     def menu_size(self):
-        wa = self._monitor.get_workarea() if self._monitor else None
+        wa = getattr(self, "workarea", None) or (self._monitor.get_workarea() if self._monitor else None)
         if wa is not None:
             avail = max(200, wa.height - (60 if self.ctl.settings["search_box"] != "hidden" else 16))
             for sw in (self.main_sw, self.col2_sw):

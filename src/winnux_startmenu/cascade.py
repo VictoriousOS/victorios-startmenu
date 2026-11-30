@@ -93,7 +93,7 @@ class Cascade(Gtk.Window):
     # ----------------------------------------------------------------- placement
 
     def place(self, monitor):
-        wa = monitor.get_workarea()
+        wa = getattr(self.host, "workarea", None) or monitor.get_workarea()
         self.sw.set_max_content_height(max(120, wa.height - 4))
         w, h = self.get_preferred_size()[1].width, self.get_preferred_size()[1].height
         w = max(w, MIN_W)
