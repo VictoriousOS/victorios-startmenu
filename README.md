@@ -146,7 +146,7 @@ Tests (as root, in a throwaway container):
   - Controls routing (middle click → nothing, Shift+click → Classic)
   - the new Start Menu Settings pages and the settings search
 
-The Gitea workflow in `.gitea/workflows/build.yml` builds both packages and runs both tests on every push. Pushing a `v*` tag also publishes a release. It works like `winnux-uac`'s: the same `RELEASE_TOKEN` secret and `WINNUX_SETUP_REPO` / `WINNUX_SETUP_REF` variables.
+The Gitea workflow in `.gitea/workflows/build.yml` builds both packages and runs both tests on every push. Pushing a `v*` tag also publishes a release. It works like `vic-uac`'s (VictoriOS User Account Control, formerly `winnux-uac`): the same `RELEASE_TOKEN` secret and `WINNUX_SETUP_REPO` / `WINNUX_SETUP_REF` variables.
 
 ## Status
 
