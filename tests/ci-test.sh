@@ -214,6 +214,48 @@ print("ok")
 '"'" || fail "defaults"
 printf '{}\n' > /etc/winnux-startmenu/defaults.json
 
+step "the global theme's Start menu style (Victorious 95/98 ask for Classic)"
+mkdir -p /usr/share/plasma/look-and-feel/test.classic /usr/share/plasma/look-and-feel/test.bad
+printf '{"KPlugin": {"Id": "test.classic"}, "X-VictoriOS-StartMenu": {"style": "classic", "classic_skin": "classic"}}\n' \
+    > /usr/share/plasma/look-and-feel/test.classic/metadata.json
+printf '{"KPlugin": {"Id": "test.bad"}, "X-VictoriOS-StartMenu": "classic"}\n' \
+    > /usr/share/plasma/look-and-feel/test.bad/metadata.json
+su ci-bob -s /bin/sh -c "cd /tmp && python3 -I -c '$LIB"'
+import os, json
+from winnux_startmenu import config
+kg = config.kdeglobals_path()
+os.makedirs(os.path.dirname(kg), exist_ok=True)
+def theme(pkg):
+    with open(kg, "w") as f:
+        f.write("[General]\nColorScheme=Win98\n\n[KDE]\nLookAndFeelPackage=%s\nwidgetStyle=Windows\n" % pkg)
+config.reset()
+theme("test.classic")
+s = config.load()
+assert s["style"] == "classic" and s["classic_skin"] == "classic", s
+# saving another change does not pin the style of the theme...
+s["theme"] = "light"
+config.save(s)
+saved = json.load(open(config.settings_path()))
+assert "style" not in saved and saved["theme"] == "light", saved
+# ...so another theme brings the default style back, and the change stays
+theme("org.victorios.ten")
+s = config.load()
+assert s["style"] == "win7" and s["theme"] == "light", s
+# a style someone chose wins over the theme
+s["style"] = "classic2"
+config.save(s)
+theme("test.classic")
+assert config.load()["style"] == "classic2"
+config.reset()
+# a bad request, or no kdeglobals at all: the usual defaults
+theme("test.bad")
+assert config.load()["style"] == "win7"
+os.unlink(kg)
+assert config.theme_defaults() == {} and config.load()["style"] == "win7"
+print("ok")
+'"'" || fail "theme style"
+rm -rf /usr/share/plasma/look-and-feel/test.classic /usr/share/plasma/look-and-feel/test.bad
+
 step "desktop integration (KDE, Cinnamon, XFCE) and revert"
 mkdir -p /tmp/shims
 # Fake configuration tools: each key is a file under $HOME/.fake

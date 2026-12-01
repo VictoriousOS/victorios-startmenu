@@ -835,7 +835,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
     # --------------------------------------------------------------- actions
 
     def _apply(self, *_):
-        self.s = config.validate(self.s, config.system_defaults())
+        self.s = config.validate(self.s, config.base_defaults())
         config.save(self.s)
         _notify_menu()
         self.status.set_text("Settings saved.")
@@ -877,7 +877,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         if self._confirm("Put every Start menu setting back to its default?\n"
                          "(Nothing changes until you press OK or Apply.)"):
             keep = self.s["show_all_settings"]
-            self.s = config.system_defaults()
+            self.s = config.base_defaults()
             self.s["show_all_settings"] = keep
             self.items_style = self.s["style"]
             self._build_pages()

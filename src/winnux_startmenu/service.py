@@ -27,6 +27,7 @@ class StartMenuApp(Gtk.Application):
         self._dbus_id = 0
         self._monitors = []
         self._reload_timer = None
+        self._theme = {}
 
     # ----------------------------------------------------------------- lifecycle
 
@@ -65,6 +66,15 @@ class StartMenuApp(Gtk.Application):
                 self._monitors.append(mon)
             except (GLib.Error, OSError):
                 pass
+        # the global theme can ask for a Start menu style (config.theme_defaults): follow a
+        # theme change (Plasma writes it to kdeglobals, which changes often for other reasons)
+        self._theme = config.theme_defaults()
+        try:
+            mon = Gio.File.new_for_path(config.kdeglobals_path()).monitor_file(Gio.FileMonitorFlags.NONE, None)
+            mon.connect("changed", self._kdeglobals_changed)
+            self._monitors.append(mon)
+        except GLib.Error:
+            pass
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._quit)
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._quit)
 
@@ -265,6 +275,12 @@ class StartMenuApp(Gtk.Application):
         if self._reload_timer:
             GLib.source_remove(self._reload_timer)
         self._reload_timer = GLib.timeout_add(250, self._reload_settings)
+
+    def _kdeglobals_changed(self, *_):
+        theme = self.config.theme_defaults()
+        if theme != self._theme:        # only a theme change matters, not every write
+            self._theme = theme
+            self._settings_file_changed()
 
     def _reload_settings(self):
         self._reload_timer = None

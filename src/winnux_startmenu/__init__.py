@@ -1,6 +1,6 @@
 """Winnux Start Menu - a classic Start menu for Linux: Windows 7 and Classic styles, skinnable."""
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 LIB_DIR = "/usr/lib/winnux-startmenu"
 LIBEXEC_DIR = "/usr/libexec/winnux-startmenu"

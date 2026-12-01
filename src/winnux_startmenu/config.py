@@ -322,14 +322,61 @@ def system_defaults():
     return validate(_read_json(SYSTEM_DEFAULTS))
 
 
+def kdeglobals_path():
+    return os.path.join(config_home(), "kdeglobals")
+
+
+def _look_and_feel():
+    """The Plasma global theme in use: [KDE] LookAndFeelPackage of the user's kdeglobals,
+    else of the system-wide ones (XDG_CONFIG_DIRS)."""
+    dirs = [config_home()] + (os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":")
+    for d in dirs:
+        group = None
+        try:
+            with open(os.path.join(d, "kdeglobals"), encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("["):
+                        group = line
+                    elif group == "[KDE]" and line.startswith("LookAndFeelPackage"):
+                        key, _, value = line.partition("=")
+                        if key.split("[")[0].strip() == "LookAndFeelPackage" and value.strip():
+                            return value.strip()
+        except OSError:
+            continue
+    return None
+
+
+def theme_defaults():
+    """What the global theme asks of the Start menu: the "X-VictoriOS-StartMenu" object of
+    its metadata.json (VictoriOS's Victorious 95 and 98 ask for the Classic style), or {}."""
+    pkg = _look_and_feel()
+    if not pkg or "/" in pkg:
+        return {}
+    dirs = [data_home()] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    for d in dirs:
+        meta = _read_json(os.path.join(d, "plasma", "look-and-feel", pkg, "metadata.json"))
+        if meta:
+            asked = meta.get("X-VictoriOS-StartMenu")
+            return asked if isinstance(asked, dict) else {}
+    return {}
+
+
+def base_defaults():
+    """The defaults settings are measured against: the system defaults, with what the
+    global theme asks for over them. So a setting nobody changed follows the theme, and a
+    setting someone did change stays theirs."""
+    return validate(theme_defaults(), system_defaults())
+
+
 def load():
-    return validate(_read_json(settings_path()), system_defaults())
+    return validate(_read_json(settings_path()), base_defaults())
 
 
 def diff(settings, base=None):
-    """What differs from `base` (the system defaults). Dictionaries are compared per key,
-    so a change to one control or skin option doesn't pin the others."""
-    base = base or system_defaults()
+    """What differs from `base` (the defaults: system and theme). Dictionaries are compared
+    per key, so a change to one control or skin option doesn't pin the others."""
+    base = base or base_defaults()
     out = {}
     for k, v in validate(settings, base).items():
         b = base.get(k)
@@ -387,7 +434,7 @@ def import_from(path):
     raw = data.get("settings") if EXPORT_TAG in data else data
     if not isinstance(raw, dict):
         raise ValueError("%s is not a settings file." % os.path.basename(path))
-    return validate(raw, system_defaults())
+    return validate(raw, base_defaults())
 
 
 # ---------------------------------------------------------------------------- state

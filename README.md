@@ -112,7 +112,7 @@ The menu runs as one hidden process per session (started at login), so it opens 
 - Further methods: `Toggle`, `ToggleAt(s anchor)`, `Show`, `ShowStyle(s style)`, `Hide`, `RunDialog`, `Reload`.
 - The signal `VisibilityChanged(b)` and the property `Visible`.
 
-Settings: `~/.config/winnux-startmenu/settings.json` over the all-users `/etc/winnux-startmenu/defaults.json`. Pins, usage and Run history: `~/.local/share/winnux-startmenu/state.json`.
+Settings: `~/.config/winnux-startmenu/settings.json` over the all-users `/etc/winnux-startmenu/defaults.json`. In between, the Plasma global theme can ask for settings with an `X-VictoriOS-StartMenu` object in its `metadata.json` (VictoriOS's Victorious 95 and 98 ask for the Classic style and skin): settings nobody changed follow the theme, and change when it does. Pins, usage and Run history: `~/.local/share/winnux-startmenu/state.json`.
 
 ## Wayland
 
