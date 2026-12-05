@@ -261,6 +261,11 @@ check("pinned submenu lists the file", any(e.kind == "file" and e.obj == uri for
 check("--pin", app.pin_uris([Gio.File.new_for_path(DOCS).get_uri(), "file://" + calc.info.get_filename()])
       == [Gio.File.new_for_path(DOCS).get_uri(), calc.id])
 check("--pin added the folder", Gio.File.new_for_path(DOCS).get_uri() in app.state.pinned)
+from winnux_startmenu.app import _file_uri
+for given in ("file:///tmp/drop me's.txt", "file:///tmp/drop%20me%27s.txt", "/tmp/drop me's.txt"):
+    check("--pin %s" % given, _file_uri(given) == Gio.File.new_for_path("/tmp/drop me's.txt").get_uri(),
+          _file_uri(given))
+check("--pin keeps %25", _file_uri("file:///tmp/100%25.txt") == Gio.File.new_for_path("/tmp/100%.txt").get_uri())
 
 # ---- context menus never keep the menu from closing
 use(style="win7")

@@ -84,6 +84,17 @@ def _parse(argv):
     return opts
 
 
+def _file_uri(arg):
+    """A path, or a file:// URL as Qt hands it over (spaces and quotes not escaped): a
+    proper file URI."""
+    if arg.startswith("file://"):
+        from urllib.parse import unquote, urlsplit
+        return Gio.File.new_for_path(unquote(urlsplit(arg).path)).get_uri()
+    if "://" in arg:
+        return arg
+    return Gio.File.new_for_commandline_arg(arg).get_uri()
+
+
 def main(argv=None):
     opts = _parse(sys.argv[1:] if argv is None else argv)
     act = opts["action"]
@@ -112,7 +123,7 @@ def main(argv=None):
         return 0
 
     if act == "pin":
-        uris = [f if "://" in f else Gio.File.new_for_commandline_arg(f).get_uri() for f in opts["files"]]
+        uris = [_file_uri(f) for f in opts["files"]]
         if not uris:
             print("winnux-startmenu: --pin needs a file", file=sys.stderr)
             return 2
