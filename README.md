@@ -29,7 +29,8 @@ A **Start menu** in the spirit of Open-Shell / Classic Shell on Windows, for Deb
 
 | Windows 7 Start menu | Winnux Start Menu |
 |---|---|
-| Pinned programs at the top | ✔ right-click → *Pin to Start Menu*, drag to reorder, drag from All Programs onto the list (hover *Back* while dragging) |
+| Pinned programs at the top | ✔ right-click → *Pin to Start Menu*, drag to reorder, drag from All Programs onto the list (hover *Back* while dragging). Files and folders can be pinned too |
+| Drag and drop | ✔ drag programs, files, folders and Jump List items out of the menu and any submenu: to the desktop, a folder, another program. Programs and files are copied; folders become a link. Nothing is ever moved out of the menu. Drop programs (`.desktop` files), files or folders on the pinned list to pin them, or on the VictoriOS taskbar's Start button: resting there while dragging opens the menu |
 | Frequently used programs | ✔ ranked by use (a launch counts half as much a week later); *Remove from this list*; useful programs pre-filled on first run |
 | Jump Lists (recent documents per program) | ✔ the arrow on a program, or rest on it: recent files that program opened (from the desktop's shared recently-used list), *Pin to this list*, *Remove from this list* |
 | All Programs | ✔ the desktop's own menu folders, expanding inline; Winnux Setup *Start Menu folders* appear as real folders on every desktop, GNOME included |
@@ -40,7 +41,7 @@ A **Start menu** in the spirit of Open-Shell / Classic Shell on Windows, for Deb
 | Shut down button + arrow | ✔ Switch user, Log off, Lock, Restart, Sleep, Hibernate (only what the machine supports); the button's own action is configurable |
 | Run… | ✔ history, Browse…, opens programs, folders, documents and URLs |
 | Typing anywhere searches; arrows, Enter, Esc, menu key | ✔ Right opens a Jump List / folder / submenu, Left goes back |
-| Context menu | ✔ Open, Pin/Unpin, Remove from this list, Send to Desktop (create shortcut), Open file location, Uninstall (Winnux programs) |
+| Context menu | ✔ Open, Pin/Unpin (programs, files and folders), Remove from this list, Send to Desktop (create shortcut), Open file location, Uninstall (Winnux programs) |
 | Customize Start Menu | ✔ **Start Menu Settings** → *Customize Start Menu*: every item of every style can be a link, a menu or hidden, renamed, given another icon, reordered. Add separators, column breaks and **custom items**: a command, a program (`org.gnome.Calculator.desktop`), a file, a folder (shown as a menu, it lists its contents) or a web address, and **custom submenus** holding items of their own. |
 
 ## Controls
@@ -100,6 +101,8 @@ winnux-startmenu [--toggle]                 open or close the menu (what the Win
 winnux-startmenu --toggle --input NAME      the same for an input: click, shift_click, middle_click,
                                             super or shift_super (Controls decides what it opens)
 winnux-startmenu --show --style STYLE       open a style: win7, classic or classic2
+winnux-startmenu --show --anchor JSON       open (never close) the menu at a Start button
+winnux-startmenu --pin FILE...              pin programs (.desktop files), files or folders
 winnux-startmenu --run                      the Run… dialog
 winnux-startmenu --settings                 Start Menu Settings
 winnux-startmenu --integrate                (re)do the Start button / Windows key setup for this desktop
@@ -109,7 +112,8 @@ winnux-startmenu --revert                   give them back to the desktop
 The menu runs as one hidden process per session (started at login), so it opens instantly. The Start button and key talk to it over D-Bus at `org.winnux.StartMenu`, `/org/winnux/StartMenu`. Its members:
 
 - `Activate(s anchor, s input) → s` returns `shown`, `hidden`, `nothing`, `desktop` (the caller should open the desktop's menu) or `desktop-done`.
-- Further methods: `Toggle`, `ToggleAt(s anchor)`, `Show`, `ShowStyle(s style)`, `Hide`, `RunDialog`, `Reload`.
+- Further methods: `Toggle`, `ToggleAt(s anchor)`, `Show`, `ShowAt(s anchor)` (opens, never closes), `ShowStyle(s style)`, `Hide`, `Pin(as uris)`, `RunDialog`, `Reload`.
+- Every call gets an answer. If something goes wrong inside the menu, the error is logged with its traceback, the menu closes, and the next call works as usual. The same goes for an error in any click, key or timer handler, and a damaged `state.json` only loses what it can't hold.
 - The signal `VisibilityChanged(b)` and the property `Visible`.
 
 Settings: `~/.config/winnux-startmenu/settings.json` over the all-users `/etc/winnux-startmenu/defaults.json`. In between, the Plasma global theme can ask for settings with an `X-VictoriOS-StartMenu` object in its `metadata.json` (VictoriOS's Victorious 95 and 98 ask for the Classic style and skin): settings nobody changed follow the theme, and change when it does. Pins, usage and Run history: `~/.local/share/winnux-startmenu/state.json`.
@@ -140,6 +144,10 @@ Tests (as root, in a throwaway container):
   - custom items of every kind
   - every input with every action, from each style
   - search box modes, recent-program orders, animations, sort orders, power button actions and every screen edge
+- `tests/dnd-test.sh <deb>` does real drags with `xdotool`, with about 40 checks:
+  - out of the menu (a pinned program, a right-hand folder, a program in a Classic submenu) into another program's window, checking what it receives and how (copy or link)
+  - a file from another program onto the pinned list (pinned, and not moved), and reordering the pinned list
+  - recovering from errors: a damaged `state.json`, context menus that must not keep the menu open, an error in a handler, a failing D-Bus call, a hover that outlives its submenu, and file names that aren't UTF-8
 - `tests/styles-test.sh <deb>` takes screenshots like the screenshot test, into `build/shots/styles/`. It covers:
   - both Classic styles with nested cascades, by mouse and keyboard, and their search
   - the Windows 7 style in every skin, and the cascading All Programs

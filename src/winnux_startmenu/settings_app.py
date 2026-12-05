@@ -836,14 +836,18 @@ class SettingsWindow(Gtk.ApplicationWindow):
 
     def _apply(self, *_):
         self.s = config.validate(self.s, config.base_defaults())
-        config.save(self.s)
+        try:
+            config.save(self.s)
+        except OSError as e:
+            self.status.set_text("Couldn't save the settings: %s" % (e.strerror or e))
+            return False
         _notify_menu()
         self.status.set_text("Settings saved.")
         return True
 
     def _ok(self, *_):
-        self._apply()
-        self.close()
+        if self._apply():       # (stays open to show why it couldn't save)
+            self.close()
 
     def _confirm(self, text):
         d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,

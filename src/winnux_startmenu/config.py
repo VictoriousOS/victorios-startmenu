@@ -439,23 +439,38 @@ def import_from(path):
 
 # ---------------------------------------------------------------------------- state
 
-HALF_LIFE = 7 * 24 * 3600.0  # a launch counts half as much a week later
+HALF_LIFE = 7 * 24 * 3600.0
+
+
+def _strings(v):
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def _number(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return float(v)  # a launch counts half as much a week later
 
 
 class State:
     def __init__(self):
         raw = _read_json(state_path())
         self.first_run = not raw
-        self.pinned = [x for x in raw.get("pinned", []) if isinstance(x, str)]
-        self.usage = {k: v for k, v in raw.get("usage", {}).items()
-                      if isinstance(v, dict) and isinstance(v.get("score"), (int, float))}
-        self.known_apps = set(raw.get("known_apps", []))
-        self.new_apps = set(raw.get("new_apps", []))
-        self.hidden_recent = set(raw.get("hidden_recent", []))
-        self.jump_pins = {k: [u for u in v if isinstance(u, str)]
-                          for k, v in raw.get("jump_pins", {}).items() if isinstance(v, list)}
-        self.jump_hidden = set(raw.get("jump_hidden", []))
-        self.run_history = [x for x in raw.get("run_history", []) if isinstance(x, str)][:26]
+        # a damaged file loses what it can't hold, never the menu itself
+        self.pinned = list(dict.fromkeys(_strings(raw.get("pinned"))))
+        usage = raw.get("usage")
+        self.usage = {}
+        for k, v in (usage.items() if isinstance(usage, dict) else ()):
+            if isinstance(v, dict) and _number(v.get("score")) is not None:
+                self.usage[k] = {"score": _number(v["score"]), "last": _number(v.get("last")) or 0.0}
+        self.known_apps = set(_strings(raw.get("known_apps")))
+        self.new_apps = set(_strings(raw.get("new_apps")))
+        self.hidden_recent = set(_strings(raw.get("hidden_recent")))
+        pins = raw.get("jump_pins")
+        self.jump_pins = {k: _strings(v) for k, v in (pins.items() if isinstance(pins, dict) else ())
+                          if _strings(v)}
+        self.jump_hidden = set(_strings(raw.get("jump_hidden")))
+        self.run_history = _strings(raw.get("run_history"))[:26]
 
     def save(self):
         write_json(state_path(), {

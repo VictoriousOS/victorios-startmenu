@@ -83,6 +83,8 @@ def apply(settings, force=False):
     rec = _load()
     want = settings["super_key"] == "startmenu"
     done = rec.get(de)
+    if not isinstance(done, dict):
+        done = None
     if not force and done is not None and done.get("want") == want:
         return ""
     fn = {"gnome": _gnome, "cinnamon": _cinnamon, "kde": _kde, "xfce": _xfce}.get(de)

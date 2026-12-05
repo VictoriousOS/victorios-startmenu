@@ -6,6 +6,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import traceback
 
 import gi
 
@@ -33,6 +34,9 @@ class StartMenuApp(Gtk.Application):
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
+        # An error in any click, key or timer handler is logged, and the menu recovers
+        # (PyGObject hands uncaught exceptions in callbacks to sys.excepthook)
+        sys.excepthook = self._on_error
         from . import apps, config
         self.config = config
         self.settings = config.load()
@@ -82,6 +86,28 @@ class StartMenuApp(Gtk.Application):
         self.quit()
         return False
 
+    # ----------------------------------------------------------------- errors
+
+    def _on_error(self, etype, value, tb):
+        if issubclass(etype, KeyboardInterrupt):
+            return sys.__excepthook__(etype, value, tb)
+        print("winnux-startmenu: error (the menu carries on):", file=sys.stderr)
+        traceback.print_exception(etype, value, tb, file=sys.stderr)
+        if not getattr(self, "_recovering", False):
+            self._recovering = True
+            GLib.idle_add(self._recover)
+
+    def _recover(self):
+        """After an error: nothing may be left believing a popup or drag is still open (the
+        menu would then never close by itself)."""
+        self._recovering = False
+        for m in self.menus.values():
+            try:
+                m.recover()
+            except Exception:
+                traceback.print_exc()
+        return False
+
     def do_activate(self):
         act = self.opts.pop("action", None) if self.opts else None
         if act == "background":
@@ -110,16 +136,36 @@ class StartMenuApp(Gtk.Application):
     # ----------------------------------------------------------------- D-Bus
 
     def _on_call(self, conn, sender, path, iface, method, params, invocation):
+        # The Start button waits for the answer: it gets one whatever happens here
+        try:
+            result = self._call(method, params)
+        except Exception:
+            print("winnux-startmenu: %s failed:" % method, file=sys.stderr)
+            traceback.print_exc()
+            try:
+                self.hide_menu()
+            except Exception:
+                traceback.print_exc()
+            self._recover()
+            result = "hidden"
+        invocation.return_value(GLib.Variant("(s)", (result,)) if method == "Activate" else None)
+
+    def _call(self, method, params):
         if method == "Activate":
             anchor, input_ = params.unpack()
-            invocation.return_value(GLib.Variant("(s)", (self.activate(_anchor(anchor), input_),)))
-            return
+            return self.activate(_anchor(anchor), input_)
         if method == "Toggle":
             self.activate(None, "super")
         elif method == "ToggleAt":
             self.activate(_anchor(params.unpack()[0]), "click")
         elif method == "Show":
             self.show_menu()
+        elif method == "ShowAt":
+            # (the Start button, when something is dragged onto it: open, never close)
+            if self.visible_menu() is None:
+                self.show_menu(_anchor(params.unpack()[0]))
+        elif method == "Pin":
+            self.pin_uris(params.unpack()[0])
         elif method == "ShowStyle":
             style = params.unpack()[0]
             self.show_menu(None, style if style in self.config.STYLES else None)
@@ -130,7 +176,7 @@ class StartMenuApp(Gtk.Application):
         elif method == "Reload":
             self.state = self.config.State()
             self._reload_settings()
-        invocation.return_value(None)
+        return None
 
     def _on_get_property(self, conn, sender, path, iface, name):
         if name == "Visible":
@@ -257,6 +303,19 @@ class StartMenuApp(Gtk.Application):
         else:
             self.state.add_run_history(text)
 
+    def pin_uris(self, uris):
+        """Pin programs (.desktop files), files and folders: what is dropped on the Start
+        button, or `winnux-startmenu --pin`."""
+        menu = self.menu_for(self.settings["style"])
+        keys = [k for k in (menu.pin_key_for_uri(u) for u in uris) if k]
+        for k in keys:
+            if k not in self.state.pinned:
+                self.state.pin(k)
+        if keys:
+            for m in self.menus.values():
+                m.rebuild_main()
+        return keys
+
     def open_settings(self):
         try:
             subprocess.Popen(["winnux-startmenu-settings"], start_new_session=True)
@@ -314,7 +373,7 @@ def _anchor(text):
     out = {}
     for k in ("x", "y", "w", "h"):
         v = a.get(k)
-        if isinstance(v, (int, float)):
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e7:
             out[k] = int(v)
     if a.get("edge") in ("top", "bottom", "left", "right"):
         out["edge"] = a["edge"]

@@ -174,9 +174,17 @@ def frequent(menu):
 
 
 def pinned(menu):
-    cat = menu.ctl.catalog
-    lst = [cat.get(a) for a in menu.ctl.state.pinned]
-    return [app_entry(menu, a) for a in lst if a] or [EMPTY()]
+    """Pinned programs, files and folders."""
+    out = []
+    for key, app in menu.pinned_items():
+        if app is not None:
+            e = app_entry(menu, app)
+        else:
+            path = Gio.File.new_for_uri(key).get_path()
+            e = Entry("file", key, _short_name(key), _gicon_for_uri(key), tip=path)
+        e.extra = "pinned"
+        out.append(e)
+    return out or [EMPTY()]
 
 
 def custom_children(menu, item):

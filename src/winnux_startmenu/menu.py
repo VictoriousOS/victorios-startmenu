@@ -30,6 +30,7 @@ from .cascade import CascadeHost  # noqa: E402
 from .recent import FileIndex, Recent, gicon_for_path  # noqa: E402
 from .widgets import HeaderRow, Row, SepRow  # noqa: E402
 from .widgets import clear as _clear_list  # noqa: E402
+from .widgets import row_at as _row_at  # noqa: E402
 from .widgets import css as _css  # noqa: E402
 from .widgets import gicon as _gicon  # noqa: E402
 from .widgets import icon as _icon  # noqa: E402
@@ -38,10 +39,12 @@ from .widgets import label as _label  # noqa: E402
 LEFT_W = 300
 RIGHT_W = 176
 
-APP_TARGET = "application/x-winnux-startmenu-app"
+# inside the menu a drag carries a pin key (a program's id or a file's URI); outside, a URI
+APP_TARGET = "application/x-winnux-startmenu-item"
 TARGETS = [Gtk.TargetEntry.new(APP_TARGET, Gtk.TargetFlags.SAME_APP, 0),
            Gtk.TargetEntry.new("text/uri-list", 0, 1)]
-DEST_TARGETS = [Gtk.TargetEntry.new(APP_TARGET, Gtk.TargetFlags.SAME_APP, 0)]
+DEST_TARGETS = [Gtk.TargetEntry.new(APP_TARGET, Gtk.TargetFlags.SAME_APP, 0),
+                Gtk.TargetEntry.new("text/uri-list", Gtk.TargetFlags.OTHER_APP, 1)]
 
 PROGRAMS_AND_FEATURES = "winnux-programs-and-features"
 
@@ -68,6 +71,8 @@ class StartMenu(CascadeHost, Gtk.Window):
         self._popups = 0
         self._open_menus = []
         self._press_row = None
+        self._jump_row = None
+        self._drag = None
         self._pointer_on_arrow = False
         self._recent_cache = None
         self._power_actions = None
@@ -166,7 +171,7 @@ class StartMenu(CascadeHost, Gtk.Window):
         self.allbtn.connect("clicked", lambda *_: self.toggle_all())
         self.allbtn.connect("enter-notify-event", self._allbtn_enter)
         self.allbtn.connect("leave-notify-event", self._cancel_hover)
-        self.allbtn.drag_dest_set(0, DEST_TARGETS, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+        self.allbtn.drag_dest_set(0, DEST_TARGETS, Gdk.DragAction.COPY | Gdk.DragAction.LINK)
         self.allbtn.connect("drag-motion", self._allbtn_drag_motion)
         panel.pack_start(self.allbtn, False, False, 0)
 
@@ -218,14 +223,9 @@ class StartMenu(CascadeHost, Gtk.Window):
         pw.pack_start(self.power_arrow, False, False, 0)
         right.pack_end(pw, False, False, 0)
 
-        for lb in (self.main_list, self.all_list, self.search_list):
-            lb.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, TARGETS, Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
-            lb.connect("drag-begin", self._drag_begin)
-            lb.connect("drag-data-get", self._drag_data_get)
-            lb.connect("drag-end", self._drag_end)
-        self.main_list.drag_dest_set(Gtk.DestDefaults.ALL, DEST_TARGETS,
-                                     Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
-        self.main_list.connect("drag-data-received", self._drop_on_main)
+        for lb in (self.main_list, self.all_list, self.search_list, self.places_list, self.jump_list):
+            self.drag_source(lb)
+        self.drop_target(self.main_list)
 
         outer.show_all()
 
@@ -312,10 +312,10 @@ class StartMenu(CascadeHost, Gtk.Window):
         self._recent_cache = None
         self._clear(self.main_list)
         cat, st = self.ctl.catalog, self.ctl.state
-        pinned = [cat.get(a) for a in st.pinned]
-        pinned = [a for a in pinned if a]
-        for a in pinned:
-            self.main_list.add(self._app_row(a, self.icon_size, jump=self._has_jump(a), extra="pinned"))
+        pinned = self.pinned_items()
+        for key, a in pinned:
+            self.main_list.add(self._app_row(a, self.icon_size, jump=self._has_jump(a), extra="pinned")
+                               if a else self.file_row(key, self.icon_size, extra="pinned"))
         recent = []
         if self.ctl.settings["track_programs"]:
             recent = [cat.get(a) for a in st.frequent(cat.apps, self.ctl.settings["recent_count"],
@@ -461,6 +461,8 @@ class StartMenu(CascadeHost, Gtk.Window):
     def open_jump(self, row, focus=False):
         app = row.obj
         if self.jump_app is app and self.right_stack.get_visible_child_name() == "jump":
+            if focus:
+                self._focus_jump()
             return
         self.close_jump(rebuild=False)
         self.jump_app = app
@@ -488,11 +490,14 @@ class StartMenu(CascadeHost, Gtk.Window):
         self.right_stack.set_visible_child_name("jump")
         self.userpic.hide()
         if focus:
-            for r in self.jump_list.get_children():
-                if getattr(r, "kind", "") == "jump":
-                    self.jump_list.select_row(r)
-                    r.grab_focus()
-                    break
+            self._focus_jump()
+
+    def _focus_jump(self):
+        for r in self.jump_list.get_children():
+            if getattr(r, "kind", "") == "jump":
+                self.jump_list.select_row(r)
+                r.grab_focus()
+                break
 
     def close_jump(self, rebuild=False):
         if self.jump_app is None:
@@ -521,7 +526,9 @@ class StartMenu(CascadeHost, Gtk.Window):
         q = self.entry.get_text().strip()
         self.close_jump()
         if not q:
-            self.show_main()
+            # (not when the box was emptied to show something else, e.g. Games in All Programs)
+            if self.left_stack.get_visible_child_name() == "search":
+                self.show_main()
             return False
         self.left_stack.set_visible_child_name("search")
         self.allbtn.hide()
@@ -626,7 +633,9 @@ class StartMenu(CascadeHost, Gtk.Window):
     def _on_row_activated(self, lb, row):
         if not isinstance(row, Row):
             return
-        if row.has_jump and self._pointer_on_arrow:
+        ev = Gtk.get_current_event()
+        clicked = ev is not None and ev.type in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE)
+        if row.has_jump and self._pointer_on_arrow and clicked:
             if self.jump_app is row.obj:
                 self.close_jump()
             else:
@@ -794,7 +803,8 @@ class StartMenu(CascadeHost, Gtk.Window):
 
     def _hover_fire(self, fn, *args):
         self._hover_timer = None
-        fn(*args)
+        if not self.dragging:       # a drag keeps the submenu it started in open
+            fn(*args)
         return False
 
     def _cancel_hover(self, *_):
@@ -816,10 +826,17 @@ class StartMenu(CascadeHost, Gtk.Window):
         return False
 
     def _allbtn_drag_motion(self, widget, ctx, x, y, t):
+        # dragging a program from All Programs: resting on "Back" goes back to the
+        # pinned list, to drop it there
         if self.left_stack.get_visible_child_name() != "main" and not self._hover_timer:
-            self._hover_timer = GLib.timeout_add(self.hover_ms, self._hover_fire, self.show_main)
+            self._hover_timer = GLib.timeout_add(self.hover_ms, self._drag_back)
         Gdk.drag_status(ctx, 0, t)
         return True
+
+    def _drag_back(self):
+        self._hover_timer = None
+        self.show_main()
+        return False
 
     def _power_arrow_enter(self, _w, ev):
         # Opening and closing the power menu grab and release the pointer, which sends
@@ -835,8 +852,8 @@ class StartMenu(CascadeHost, Gtk.Window):
         return False
 
     def _on_list_button(self, lb, event):
-        row = lb.get_row_at_y(int(event.y))
-        self._press_row = row
+        row = _row_at(lb, event)
+        self.arm_drag(lb, row)
         if event.type == Gdk.EventType.BUTTON_PRESS and event.button == 3 and isinstance(row, Row):
             lb.select_row(row)
             if self.ctl.settings["context_menus"]:
@@ -1036,6 +1053,11 @@ class StartMenu(CascadeHost, Gtk.Window):
         return mi
 
     def _context_menu(self, row, event):
+        # (decide first: a popup made and never shown would keep the menu from closing)
+        if not isinstance(row, Row) or not (
+                row.kind in ("app", "jump", "file", "dir", "place", "folder")
+                or (row.kind == "uri" and isinstance(row.obj, str) and row.obj.startswith("file://"))):
+            return
         menu = self._popup_menu()
         st = self.ctl.state
         if row.kind == "app":
@@ -1073,22 +1095,31 @@ class StartMenu(CascadeHost, Gtk.Window):
                 path = Gio.File.new_for_uri(uri).get_path()
                 menu.append(self._menuitem("Open file location", None,
                                            lambda *_: (self.ctl.hide_menu(), places.show_in_folder(path))))
-        elif row.kind == "file":
+        elif row.kind in ("file", "dir") or (row.kind == "uri" and row.obj.startswith("file://")):
+            uri = row.obj if row.kind != "dir" else Gio.File.new_for_path(row.obj).get_uri()
+            path = Gio.File.new_for_uri(uri).get_path()
             menu.append(self._menuitem("Open", None, lambda *_: self.activate(row)))
-            path = Gio.File.new_for_uri(row.obj).get_path()
-            if path:
+            if path and os.path.exists(path):
+                menu.append(Gtk.SeparatorMenuItem())
+                if uri in st.pinned:
+                    menu.append(self._menuitem("Unpin from Start Menu", None,
+                                               lambda *_: self.toggle_pin(uri, False)))
+                else:
+                    menu.append(self._menuitem("Pin to Start Menu", None,
+                                               lambda *_: self.toggle_pin(uri, True)))
+                menu.append(Gtk.SeparatorMenuItem())
                 menu.append(self._menuitem("Open file location", None,
                                            lambda *_: (self.ctl.hide_menu(), places.show_in_folder(path))))
+            elif uri in st.pinned:
+                menu.append(self._menuitem("Unpin from Start Menu", None, lambda *_: self.toggle_pin(uri, False)))
         elif row.kind == "place":
             menu.append(self._menuitem("Open", None, lambda *_: self.activate(row)))
             menu.append(Gtk.SeparatorMenuItem())
             menu.append(self._menuitem("Customize...", None,
                                        lambda *_: (self.ctl.hide_menu(), self.ctl.open_settings())))
-        elif row.kind == "folder":
+        else:   # folder
             label = "Collapse" if row.obj.key in self.expanded else "Expand"
             menu.append(self._menuitem(label, None, lambda *_: self.toggle_folder(row)))
-        else:
-            return
         menu.show_all()
         if event is not None:
             menu.popup_at_pointer(event)
@@ -1123,15 +1154,25 @@ class StartMenu(CascadeHost, Gtk.Window):
         self.jump_app = None
         if row is not None:
             self.open_jump(row)
+            return
+        # the Classic styles: the Jump List is the innermost submenu; open it again
+        if self.cascades:
+            c = self.cascades[-1]
+            src = c.from_row
+            fn = getattr(src, "sub_fn", None) or (src.entry.sub if getattr(src, "entry", None) else None)
+            level = c.level
+            self.close_cascades(level)
+            if fn is not None and isinstance(src, Row) and src.get_parent() is not None:
+                self.open_cascade(src, fn, level)
 
     def _send_to_desktop(self, app):
         src = app.info.get_filename()
         desk = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP) or os.path.expanduser("~/Desktop")
         if not src:
             return
-        os.makedirs(desk, exist_ok=True)
         dst = os.path.join(desk, os.path.basename(src))
         try:
+            os.makedirs(desk, exist_ok=True)
             shutil.copyfile(src, dst)
             os.chmod(dst, 0o755)
             Gio.File.new_for_path(dst).set_attribute_string(
@@ -1173,37 +1214,113 @@ class StartMenu(CascadeHost, Gtk.Window):
 
     # ----------------------------------------------------------------- drag and drop
 
+    # Like Open-Shell: anything that is a program, file or folder can be dragged out of
+    # the menu and its submenus (to the desktop, a folder, the taskbar ...), and programs,
+    # files and folders dropped on the pinned list are pinned there.
+
+    def drag_source(self, lb):
+        """Make a list (of the menu or a submenu) a drag source; _arm_drag picks per row."""
+        lb.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, TARGETS, Gdk.DragAction.COPY)
+        lb.connect("drag-begin", self._drag_begin)
+        lb.connect("drag-data-get", self._drag_data_get)
+        lb.connect("drag-end", self._drag_end)
+
+    def drop_target(self, lb):
+        # COPY and LINK only: a drop with MOVE would make the program or file manager the
+        # drag came from delete its file
+        lb.drag_dest_set(Gtk.DestDefaults.ALL, DEST_TARGETS, Gdk.DragAction.COPY | Gdk.DragAction.LINK)
+        lb.connect("drag-data-received", self._drop_on_main)
+
+    def drag_item(self, row):
+        """(pin key, URI, actions) of what dragging `row` carries, or None. The pin key is a
+        program's id or a file's URI (what the pinned list holds)."""
+        if not isinstance(row, Row):
+            return None
+        k, obj = row.kind, row.obj
+        if k == "app":
+            fn = obj.info.get_filename()
+            return (obj.id, Gio.File.new_for_path(fn).get_uri(), Gdk.DragAction.COPY) if fn else None
+        uri = None
+        if k in ("file", "uri"):
+            uri = obj
+        elif k == "dir":
+            uri = Gio.File.new_for_path(obj).get_uri()
+        elif k == "jump":
+            uri = row.extra[0]
+        elif k == "place":
+            if obj.app_id:
+                app = self.ctl.catalog.get(obj.app_id)
+                return self.drag_item(Row("app", app, "")) if app else None
+            if obj.folder:
+                uri = Gio.File.new_for_path(obj.folder).get_uri()
+            elif obj.uri:
+                uri = obj.uri
+        if not uri or not uri.startswith("file://"):
+            return None                     # recent:///, computer:/// ... aren't files
+        path = Gio.File.new_for_uri(uri).get_path()
+        if not path or not os.path.exists(path):
+            return None
+        # a folder makes a shortcut (copying Documents to the desktop isn't what anyone means)
+        acts = Gdk.DragAction.LINK if os.path.isdir(path) else Gdk.DragAction.COPY | Gdk.DragAction.LINK
+        return (uri, uri, acts)
+
+    def arm_drag(self, lb, row):
+        """On a button press: what a drag starting now carries (and how it may be dropped)."""
+        self._press_row = row
+        item = self.drag_item(row) if self.ctl.settings["drag_drop"] else None
+        if item is not None:
+            lb.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, TARGETS, item[2])
+
     def _drag_begin(self, lb, ctx):
         row = self._press_row
-        if not isinstance(row, Row) or row.kind != "app" or not self.ctl.settings["drag_drop"]:
-            self._drag_app = None
+        item = self.drag_item(row) if self.ctl.settings["drag_drop"] and row is not None \
+            and row.get_parent() is lb else None
+        if item is None:
+            self._drag = None
             Gtk.drag_cancel(ctx)
             return
-        self._drag_app = row.obj
+        self._drag = item
         self._popups += 1        # don't vanish while the pointer is grabbed
-        if row.obj.icon:
-            Gtk.drag_set_icon_gicon(ctx, row.obj.icon, 16, 16)
+        self._cancel_hover()     # and keep the submenu the drag started in open
+        g = _gicon(row.entry.icon if row.entry is not None else None) or self._row_gicon(row)
+        if g is not None:
+            Gtk.drag_set_icon_gicon(ctx, g, 16, 16)
+
+    def _row_gicon(self, row):
+        if row.kind == "app":
+            return row.obj.icon
+        uri = self._drag[1] if self._drag else None
+        return _gicon_for_uri(uri) if uri else None
 
     def _drag_data_get(self, lb, ctx, data, info, t):
-        app = getattr(self, "_drag_app", None)
-        if app is None:
+        item = getattr(self, "_drag", None)
+        if item is None:
             return
         if info == 0:
-            data.set(data.get_target(), 8, app.id.encode())
+            data.set(data.get_target(), 8, item[0].encode())
         else:
-            fn = app.info.get_filename()
-            if fn:
-                data.set_uris([Gio.File.new_for_path(fn).get_uri()])
+            data.set_uris([item[1]])
 
     def _drag_end(self, lb, ctx):
-        if getattr(self, "_drag_app", None) is not None:
+        if getattr(self, "_drag", None) is not None:
             self._popups = max(0, self._popups - 1)
-        self._drag_app = None
+        self._drag = None
         GLib.timeout_add(200, self._check_focus)
 
+    @property
+    def dragging(self):
+        return getattr(self, "_drag", None) is not None
+
     def _drop_on_main(self, lb, ctx, x, y, data, info, t):
-        app_id = data.get_data().decode(errors="replace") if data.get_data() else ""
-        if not self.ctl.catalog.get(app_id):
+        keys = []
+        if info == 0:
+            raw = data.get_data()
+            keys = [raw.decode(errors="replace")] if raw else []
+        else:
+            keys = [k for k in (self.pin_key_for_uri(u) for u in (data.get_uris() or [])) if k]
+        st = self.ctl.state
+        keys = [k for k in keys if (self.ctl.catalog.get(k) if "://" not in k else True)]
+        if not keys:
             return
         pinned = [r for r in lb.get_children() if isinstance(r, Row) and r.extra == "pinned"]
         index = len(pinned)
@@ -1212,10 +1329,58 @@ class StartMenu(CascadeHost, Gtk.Window):
             if y < a.y + a.height / 2:
                 index = i
                 break
+        # the pinned rows of this list come in the order of st.pinned (some may be hidden)
+        if index < len(pinned):
+            key = pin_key(pinned[index])
+            index = st.pinned.index(key) if key in st.pinned else len(st.pinned)
+        else:
+            index = len(st.pinned)
+        for key in keys:
+            if key in st.pinned and st.pinned.index(key) < index:
+                index -= 1
+            st.pin(key, index)
+            index += 1
+        self.rebuild_main()
+
+    def pin_key_for_uri(self, uri):
+        """What a URI dropped on the menu pins: the program of a .desktop file the menu
+        knows, else a local file or folder."""
+        f = Gio.File.new_for_uri(uri)
+        path = f.get_path()
+        if not path or not os.path.exists(path):
+            return None
+        if path.endswith(".desktop"):
+            for a in self.ctl.catalog.apps.values():
+                if a.info.get_filename() == path:
+                    return a.id
+            app = self.ctl.catalog.get(os.path.basename(path))
+            if app is not None:
+                return app.id
+        return f.get_uri()
+
+    def pinned_items(self):
+        """(key, program) for each pinned program, (URI, None) for each pinned file or
+        folder that is there (not on a drive that isn't plugged in, or deleted)."""
+        out = []
+        for key in self.ctl.state.pinned:
+            if "://" in key:
+                path = Gio.File.new_for_uri(key).get_path()
+                if path and os.path.exists(path):
+                    out.append((key, None))
+            else:
+                app = self.ctl.catalog.get(key)
+                if app is not None:
+                    out.append((key, app))
+        return out
+
+    def file_row(self, uri, size, extra=None):
+        path = Gio.File.new_for_uri(uri).get_path()
+        return Row("file", uri, _short_name(uri), _gicon_for_uri(uri), size=size, extra=extra,
+                   tooltip=(path or uri) if self.ctl.settings["tooltips"] else None)
+
+    def toggle_pin(self, key, pin):
         st = self.ctl.state
-        if app_id in st.pinned and st.pinned.index(app_id) < index:
-            index -= 1
-        st.pin(app_id, index)
+        st.pin(key) if pin else st.unpin(key)
         self.rebuild_main()
 
     # ----------------------------------------------------------------- user picture
@@ -1306,6 +1471,7 @@ class StartMenu(CascadeHost, Gtk.Window):
 
     def reset_view(self):
         self._cancel_hover()
+        self._pointer_on_arrow = False
         self.close_jump()
         if self.entry.get_text():
             self.entry.set_text("")
@@ -1351,13 +1517,25 @@ class StartMenu(CascadeHost, Gtk.Window):
             return True
         self._anim = GLib.timeout_add(12, step)
 
+    def recover(self):
+        """After an error in some handler (service._recover): recount what keeps the menu
+        open, so it closes when it loses the focus again."""
+        self._cancel_hover()
+        self._open_menus = [m for m in self._open_menus if m.get_visible()]
+        self._popups = len(self._open_menus) + (1 if self.dragging else 0)
+        if self.get_visible():
+            GLib.timeout_add(150, self._check_focus)
+
     def conceal(self):
         self.close_cascades(0)
         if self._anim:
             GLib.source_remove(self._anim)
             self._anim = None
         for m in list(self._open_menus):
+            m.deactivate()          # (deactivate, unlike popdown, tells _popup_closed)
             m.popdown()
+        self._open_menus = []
+        self._popups = 1 if self.dragging else 0
         self._hidden_at = time.monotonic()
         self.hide()
         self.reset_view()
@@ -1383,6 +1561,8 @@ class StartMenu(CascadeHost, Gtk.Window):
             mon = display.get_monitor_at_point(int(anchor.get("x", 0)), int(anchor.get("y", 0)))
         if mon is None:
             mon = display.get_primary_monitor() or display.get_monitor(0)
+        if mon is None:
+            raise RuntimeError("no monitor to show the menu on")
         geo, wa = mon.get_geometry(), mon.get_workarea()
         self._monitor = mon
         edge = (anchor or {}).get("edge")
@@ -1445,6 +1625,11 @@ class StartMenu(CascadeHost, Gtk.Window):
 
 
 # ---------------------------------------------------------------------- helpers
+
+def pin_key(row):
+    """What the pinned list holds for a row: a program's id or a file's URI."""
+    return row.obj.id if row.kind == "app" else row.obj
+
 
 def _rect(r):
     return (r.x, r.y, r.width, r.height)

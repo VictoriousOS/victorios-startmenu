@@ -12,7 +12,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-from .widgets import HeaderRow, Row, SepRow, css  # noqa: E402
+from .widgets import HeaderRow, Row, SepRow, css, row_at  # noqa: E402
 
 MIN_W, MAX_W = 180, 420
 
@@ -69,6 +69,7 @@ class Cascade(Gtk.Window):
         self.lb.set_activate_on_single_click(True)
         self.lb.connect("row-activated", lambda _lb, row: host.cascade_activate(self, row))
         self.lb.connect("button-press-event", self._button)
+        host.drag_source(self.lb)
         self.sw.add(self.lb)
         size = host.ctl.settings["submenu_icons"]
         tips = host.ctl.settings["tooltips"]
@@ -161,7 +162,8 @@ class Cascade(Gtk.Window):
         return False
 
     def _button(self, lb, event):
-        row = lb.get_row_at_y(int(event.y))
+        row = row_at(lb, event)
+        self.host.arm_drag(lb, row)
         if event.type == Gdk.EventType.BUTTON_PRESS and event.button == 3 and isinstance(row, Row):
             lb.select_row(row)
             self.host.cascade_context(self, row, event)
@@ -190,8 +192,11 @@ class CascadeHost:
         return (x, y)
 
     def open_cascade(self, row, entries_fn, level=0, select_first=False, anchor=None, prefer_up=False):
-        if entries_fn is None:
-            return None
+        if entries_fn is None or level > len(self.cascades):
+            return None         # (its parent submenu closed meanwhile)
+        top = (anchor or row).get_toplevel()
+        if top is not self and not (isinstance(top, Cascade) and top in self.cascades):
+            return None         # the row was taken away (menu rebuilt, submenu closed)
         if len(self.cascades) > level and self.cascades[level].from_row is row:
             c = self.cascades[level]
             self.close_cascades(level + 1)
@@ -202,6 +207,9 @@ class CascadeHost:
         c = Cascade(self, entries_fn(), row, level, anchor=anchor, prefer_up=prefer_up)
         mon = self._monitor or Gdk.Display.get_default().get_primary_monitor() \
             or Gdk.Display.get_default().get_monitor(0)
+        if mon is None:
+            c.destroy()
+            return None
         c.place(mon)
         self.cascades.append(c)
         css(row, "held")
@@ -212,6 +220,7 @@ class CascadeHost:
         return c
 
     def close_cascades(self, level=0):
+        self._cancel_hover()        # a pending "open the submenu" would open it from a closed one
         while len(self.cascades) > level:
             c = self.cascades.pop()
             try:

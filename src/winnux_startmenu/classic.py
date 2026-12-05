@@ -135,6 +135,11 @@ class ClassicMenu(StartMenu):
         self.power_btn = Gtk.Button()
         self.power_arrow = Gtk.Button()
         self._left_box = self._right_box = Gtk.Box()
+        cols = (self.main_list, self.places_list) if self.TWO_COLUMNS else (self.main_list,)
+        for lb in cols + (self.search_list,):
+            self.drag_source(lb)
+        for lb in cols:
+            self.drop_target(lb)
         outer.show_all()
 
     def apply_settings(self):
@@ -180,12 +185,15 @@ class ClassicMenu(StartMenu):
                 continue
             if k in ("pinned", "recent_programs") and mode == "link":
                 if k == "pinned":
-                    lst = [cat.get(a) for a in st.pinned]
+                    lst = self.pinned_items()
                 elif s["track_programs"]:
-                    lst = [cat.get(a) for a in st.frequent(cat.apps, s["recent_count"], s["recent_order"])]
+                    lst = [(a, cat.get(a)) for a in st.frequent(cat.apps, s["recent_count"], s["recent_order"])]
                 else:
                     lst = []
-                for a in (x for x in lst if x):
+                for key, a in lst:
+                    if a is None:           # a pinned file or folder
+                        target.add(self.file_row(key, self.icon_size, extra="pinned"))
+                        continue
                     jump = self._has_jump(a)
                     row = self._app_row(a, self.icon_size, submenu=jump,
                                         extra="pinned" if k == "pinned" else "recent")

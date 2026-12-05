@@ -1,6 +1,6 @@
 """Winnux Start Menu - a classic Start menu for Linux: Windows 7 and Classic styles, skinnable."""
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 LIB_DIR = "/usr/lib/winnux-startmenu"
 LIBEXEC_DIR = "/usr/libexec/winnux-startmenu"
@@ -23,6 +23,8 @@ DBUS_XML = """
     </method>
     <method name="ShowStyle"><arg type="s" name="style" direction="in"/></method>
     <method name="Show"/>
+    <method name="ShowAt"><arg type="s" name="anchor" direction="in"/></method>
+    <method name="Pin"><arg type="as" name="uris" direction="in"/></method>
     <method name="Hide"/>
     <method name="RunDialog"/>
     <method name="Reload"/>

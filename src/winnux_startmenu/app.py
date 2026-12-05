@@ -11,10 +11,11 @@ does the same from a keyboard shortcut or panel launcher.
   winnux-startmenu --background    start hidden (login)
   winnux-startmenu --integrate     set up the Super key / Start button for this desktop
   winnux-startmenu --revert        give the Super key / menu back to the desktop
-  winnux-startmenu --anchor JSON   with --toggle: {"x","y","w","h","edge"} of the Start button
+  winnux-startmenu --anchor JSON   with --toggle or --show: {"x","y","w","h","edge"} of the Start button
   winnux-startmenu --input NAME    with --toggle: which input this is (click, shift_click, hover,
                                    hot_corner, middle_click, super, shift_super); Controls decides
   winnux-startmenu --show --style S  open a given style (win7, classic, classic2)
+  winnux-startmenu --pin FILE...   pin programs (.desktop files), files or folders to the menu
   winnux-startmenu --settings      Start Menu Settings
   winnux-startmenu --setup-status  the all-users defaults, for Winnux Setup's Change
 """
@@ -41,10 +42,14 @@ def _remote(method, args=None, timeout=1500):
 
 
 def _parse(argv):
-    opts = {"action": "toggle", "anchor": None, "input": None, "style": None}
+    opts = {"action": "toggle", "anchor": None, "input": None, "style": None, "files": []}
     it = iter(argv)
     for a in it:
-        if a in ("--toggle", "-t"):
+        if opts["action"] == "pin" and not a.startswith("--"):
+            opts["files"].append(a)
+        elif a == "--pin":
+            opts["action"] = "pin"
+        elif a in ("--toggle", "-t"):
             opts["action"] = "toggle"
         elif a == "--show":
             opts["action"] = "show"
@@ -106,6 +111,16 @@ def main(argv=None):
             print(integrate.revert())
         return 0
 
+    if act == "pin":
+        uris = [f if "://" in f else Gio.File.new_for_commandline_arg(f).get_uri() for f in opts["files"]]
+        if not uris:
+            print("winnux-startmenu: --pin needs a file", file=sys.stderr)
+            return 2
+        if _remote("Pin", GLib.Variant("(as)", (uris,))):
+            return 0
+        print("winnux-startmenu: the Start menu isn't running", file=sys.stderr)
+        return 1
+
     # Fast path: an instance is already running.
     if act == "toggle":
         if opts["input"]:
@@ -114,6 +129,9 @@ def main(argv=None):
         elif opts["anchor"] and _remote("ToggleAt", GLib.Variant("(s)", (opts["anchor"],))):
             return 0
         elif not opts["anchor"] and _remote("Toggle"):
+            return 0
+    elif act == "show" and opts["anchor"] and not opts["style"]:
+        if _remote("ShowAt", GLib.Variant("(s)", (opts["anchor"],))):
             return 0
     elif act == "show" and opts["style"]:
         if _remote("ShowStyle", GLib.Variant("(s)", (opts["style"],))):
