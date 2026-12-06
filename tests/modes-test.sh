@@ -295,6 +295,19 @@ for style in config.STYLES:
                   "left": x >= a["x"] + a["w"], "right": x + w <= a["x"]}[edge]
         check("edge %s/%s" % (style, edge), inside and beside, (x, y, w, h))
 
+# 11. The menu hugs the taskbar and the screen's corner although Plasma pads the Start
+#     button a few pixels in from both (a 1280x800 screen with a 40 px taskbar).
+from winnux_startmenu.menu import _snap
+for edge, button, area, want in (
+        ("bottom", (3, 763, 48, 34), (0, 0, 1280, 760), (0, 760, 48, 34)),
+        ("bottom", (0, 760, 48, 40), (0, 0, 1280, 760), (0, 760, 48, 40)),      # flush already
+        ("bottom", (0, 760, 48, 40), (0, 0, 1280, 800), (0, 760, 48, 40)),      # auto-hiding panel
+        ("bottom", (600, 763, 48, 34), (0, 0, 1280, 760), (600, 760, 48, 34)),  # a centred button
+        ("top", (2, 3, 48, 30), (0, 36, 1280, 764), (0, 3, 48, 33)),
+        ("left", (4, 2, 40, 48), (48, 0, 1232, 800), (4, 0, 44, 48)),
+        ("right", (1236, 2, 40, 48), (0, 0, 1232, 800), (1232, 0, 40, 48))):
+    check("snap %s %s" % (edge, button), _snap(edge, button, area) == want, _snap(edge, button, area))
+
 app.hide_menu()
 print("MODES: %d checks, %d failed" % (checks[0], len(failures)))
 for f in failures[:40]:

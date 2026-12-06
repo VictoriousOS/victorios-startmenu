@@ -1589,6 +1589,8 @@ class StartMenu(CascadeHost, Gtk.Window):
         ay = anchor.get("y", wa.y) if anchor else None
         aw = anchor.get("w", 0) if anchor else 0
         ah = anchor.get("h", 0) if anchor else 0
+        if anchor:
+            ax, ay, aw, ah = _snap(edge, (ax, ay, aw, ah), _rect(wa))
         if edge == "bottom":
             x = ax if anchor else wa.x
             y = (ay if anchor else wa.y + wa.height) - h
@@ -1633,6 +1635,33 @@ def pin_key(row):
 
 def _rect(r):
     return (r.x, r.y, r.width, r.height)
+
+
+SNAP = 16   # px: how far in from an edge Plasma's panel padding can put the Start button
+
+
+def _snap(edge, button, area):
+    """The Start button's rectangle, stretched to the taskbar's inner edge and to the
+    screen's corner, so the menu hugs them like Windows' does. Plasma pads the applets
+    inside a panel, so the button itself sits a few pixels in from both. `area` is the
+    work area: where it ends inside the button, a panel reserves that strip; where it
+    doesn't (an auto-hiding panel), the menu still opens beside the button."""
+    ax, ay, aw, ah = button
+    x0, y0, w, h = area
+    x1, y1 = x0 + w, y0 + h
+    if edge == "bottom" and ay - SNAP <= y1 < ay + ah:
+        ay = y1                                 # the menu's bottom on the taskbar's top
+    elif edge == "top" and ay < y0 <= ay + ah + SNAP:
+        ah = y0 - ay
+    elif edge == "left" and ax < x0 <= ax + aw + SNAP:
+        aw = x0 - ax
+    elif edge == "right" and ax - SNAP <= x1 < ax + aw:
+        ax = x1
+    if edge in ("bottom", "top") and 0 < ax - x0 <= SNAP:
+        ax = x0                                 # into the screen's corner
+    if edge in ("left", "right") and 0 < ay - y0 <= SNAP:
+        ay = y0
+    return ax, ay, aw, ah
 
 
 def _pointer_inside(widget):
