@@ -41,7 +41,7 @@ A **Start menu** in the spirit of Open-Shell / Classic Shell on Windows, for Deb
 | Shut down button + arrow | ✔ Switch user, Log off, Lock, Restart, Sleep, Hibernate (only what the machine supports); the button's own action is configurable |
 | Run… | ✔ history, Browse…, opens programs, folders, documents and URLs |
 | Typing anywhere searches; arrows, Enter, Esc, menu key | ✔ Right opens a Jump List / folder / submenu, Left goes back |
-| Context menu | ✔ Open, Pin/Unpin (programs, files and folders), Remove from this list, Send to Desktop (create shortcut), Open file location, Uninstall (Winnux programs) |
+| Context menu | ✔ Windows 10's Start menu entries and Winnux Explorer's for the same file. Programs: Open, Open file location, Pin to taskbar (Plasma, or GNOME's dash), Pin to Start Menu, Remove from this list, Send to, Cut, Copy, Delete (hides the shortcut; the program stays), Rename (for you), Uninstall (Programs and Features), Properties. Files and folders: Open, Open file location, Open with, Pin to Start Menu or to a Jump List, Send to (Compressed folder, Desktop, Mail recipient, Documents, removable drives), Cut, Copy, Delete (Recycle Bin), Rename, Properties. With Winnux Explorer installed, the entries other programs add (7-Zip, VLC, KDE service menus, Windows programs in Wine) appear as in Explorer, Shift+right-click for the extended ones, and Properties and *Choose another app* open Explorer's own |
 | Customize Start Menu | ✔ **Start Menu Settings** → *Customize Start Menu*: every item of every style can be a link, a menu or hidden, renamed, given another icon, reordered. Add separators, column breaks and **custom items**: a command, a program (`org.gnome.Calculator.desktop`), a file, a folder (shown as a menu, it lists its contents) or a web address, and **custom submenus** holding items of their own. |
 
 ## Controls
@@ -148,6 +148,7 @@ Tests (as root, in a throwaway container):
   - out of the menu (a pinned program, a right-hand folder, a program in a Classic submenu) into another program's window, checking what it receives and how (copy or link)
   - a file from another program onto the pinned list (pinned, and not moved), and reordering the pinned list
   - recovering from errors: a damaged `state.json`, context menus that must not keep the menu open, an error in a handler, a failing D-Bus call, a hover that outlives its submenu, and file names that aren't UTF-8
+- `tests/context-test.sh <deb>` runs every right-click menu in-process, with about 50 checks: the entries for a program, a file, a missing file, a Jump List file, a folder and a right-hand place, and each one done (taskbar and Start pins, Cut and Copy as file managers paste them, Send to, Delete and Rename with their boxes, Properties, Uninstall, Open with). Stand-ins record how Winnux Explorer, Plasma's scripting and the Control Panel are called, and Explorer's entries are shown as they come and run through it
 - `tests/styles-test.sh <deb>` takes screenshots like the screenshot test, into `build/shots/styles/`. It covers:
   - both Classic styles with nested cascades, by mouse and keyboard, and their search
   - the Windows 7 style in every skin, and the cascading All Programs

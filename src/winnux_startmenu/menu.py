@@ -25,7 +25,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
 from . import apps as apps_mod  # noqa: E402
-from . import entries, places, plasma_panels, session, theme  # noqa: E402
+from . import entries, places, plasma_panels, session, shellactions, theme  # noqa: E402
 from .cascade import CascadeHost  # noqa: E402
 from .recent import FileIndex, Recent, gicon_for_path  # noqa: E402
 from .widgets import HeaderRow, Row, SepRow  # noqa: E402
@@ -46,7 +46,6 @@ TARGETS = [Gtk.TargetEntry.new(APP_TARGET, Gtk.TargetFlags.SAME_APP, 0),
 DEST_TARGETS = [Gtk.TargetEntry.new(APP_TARGET, Gtk.TargetFlags.SAME_APP, 0),
                 Gtk.TargetEntry.new("text/uri-list", Gtk.TargetFlags.OTHER_APP, 1)]
 
-PROGRAMS_AND_FEATURES = "winnux-programs-and-features"
 
 
 class StartMenu(CascadeHost, Gtk.Window):
@@ -1026,10 +1025,11 @@ class StartMenu(CascadeHost, Gtk.Window):
     # ----------------------------------------------------------------- context menus
 
     def _popup_menu(self, track=True):
+        """A popup menu in the menu's look. track=False: a submenu (its item owns it)."""
         menu = Gtk.Menu()
         _css(menu, "wsm-popup", "wsm-popup-" + self.STYLE)
-        menu.attach_to_widget(self, None)
         if track:
+            menu.attach_to_widget(self, None)
             self._popups += 1
             self._open_menus.append(menu)
             menu.connect("deactivate", self._popup_closed)
@@ -1054,77 +1054,348 @@ class StartMenu(CascadeHost, Gtk.Window):
 
     def _context_menu(self, row, event):
         # (decide first: a popup made and never shown would keep the menu from closing)
-        if not isinstance(row, Row) or not (
-                row.kind in ("app", "jump", "file", "dir", "place", "folder")
-                or (row.kind == "uri" and isinstance(row.obj, str) and row.obj.startswith("file://"))):
+        extended = False
+        if event is not None:
+            ok, state = event.get_state()
+            extended = bool(ok and state & Gdk.ModifierType.SHIFT_MASK)
+        entries = self.context_entries(row, extended)
+        if not entries:
             return
         menu = self._popup_menu()
-        st = self.ctl.state
-        if row.kind == "app":
-            app = row.obj
-            menu.append(self._menuitem("Open", None, lambda *_: self.launch(app)))
-            menu.append(Gtk.SeparatorMenuItem())
-            if app.id in st.pinned:
-                menu.append(self._menuitem("Unpin from Start Menu", None,
-                                           lambda *_: (st.unpin(app.id), self.rebuild_main())))
-            else:
-                menu.append(self._menuitem("Pin to Start Menu", None,
-                                           lambda *_: (st.pin(app.id), self.rebuild_main())))
-            if row.extra == "recent":
-                menu.append(self._menuitem("Remove from this list", None, lambda *_: self._remove_recent(app)))
-            menu.append(Gtk.SeparatorMenuItem())
-            menu.append(self._menuitem("Send to Desktop (create shortcut)", None,
-                                       lambda *_: self._send_to_desktop(app)))
-            exe = apps_mod.executable_path(app)
-            if exe:
-                menu.append(self._menuitem("Open file location", None,
-                                           lambda *_: (self.ctl.hide_menu(), places.show_in_folder(exe))))
-            if app.id.startswith("winnux-") and shutil.which(PROGRAMS_AND_FEATURES):
-                menu.append(self._menuitem("Uninstall", None,
-                                           lambda *_: (self.ctl.hide_menu(),
-                                                       places.spawn([PROGRAMS_AND_FEATURES]))))
-        elif row.kind == "jump":
-            app, (uri, pinned) = row.obj, row.extra
-            menu.append(self._menuitem("Open", None, lambda *_: self.activate(row)))
-            if pinned:
-                menu.append(self._menuitem("Unpin from this list", None, lambda *_: self._jump_pin(app, uri, False)))
-            else:
-                menu.append(self._menuitem("Pin to this list", None, lambda *_: self._jump_pin(app, uri, True)))
-                menu.append(self._menuitem("Remove from this list", None, lambda *_: self._jump_remove(app, uri)))
-            if uri.startswith("file://"):
-                path = Gio.File.new_for_uri(uri).get_path()
-                menu.append(self._menuitem("Open file location", None,
-                                           lambda *_: (self.ctl.hide_menu(), places.show_in_folder(path))))
-        elif row.kind in ("file", "dir") or (row.kind == "uri" and row.obj.startswith("file://")):
-            uri = row.obj if row.kind != "dir" else Gio.File.new_for_path(row.obj).get_uri()
-            path = Gio.File.new_for_uri(uri).get_path()
-            menu.append(self._menuitem("Open", None, lambda *_: self.activate(row)))
-            if path and os.path.exists(path):
-                menu.append(Gtk.SeparatorMenuItem())
-                if uri in st.pinned:
-                    menu.append(self._menuitem("Unpin from Start Menu", None,
-                                               lambda *_: self.toggle_pin(uri, False)))
-                else:
-                    menu.append(self._menuitem("Pin to Start Menu", None,
-                                               lambda *_: self.toggle_pin(uri, True)))
-                menu.append(Gtk.SeparatorMenuItem())
-                menu.append(self._menuitem("Open file location", None,
-                                           lambda *_: (self.ctl.hide_menu(), places.show_in_folder(path))))
-            elif uri in st.pinned:
-                menu.append(self._menuitem("Unpin from Start Menu", None, lambda *_: self.toggle_pin(uri, False)))
-        elif row.kind == "place":
-            menu.append(self._menuitem("Open", None, lambda *_: self.activate(row)))
-            menu.append(Gtk.SeparatorMenuItem())
-            menu.append(self._menuitem("Customize...", None,
-                                       lambda *_: (self.ctl.hide_menu(), self.ctl.open_settings())))
-        else:   # folder
-            label = "Collapse" if row.obj.key in self.expanded else "Expand"
-            menu.append(self._menuitem(label, None, lambda *_: self.toggle_folder(row)))
+        self._fill_menu(menu, entries, row, extended)
         menu.show_all()
+        for mi in menu.get_children():
+            if getattr(mi, "_slot", False):
+                mi.hide()
+        self._open_context = menu
         if event is not None:
             menu.popup_at_pointer(event)
         else:
             menu.popup_at_widget(row, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
+    def _row_paths(self, row):
+        """The files a row's menu acts on (a program: its .desktop file, its shortcut), or []."""
+        k = row.kind
+        if k == "app":
+            p = row.obj.info.get_filename()
+            return [p] if p else []
+        uri = None
+        if k == "dir":
+            return [row.obj] if os.path.exists(row.obj) else []
+        if k in ("file", "uri") and isinstance(row.obj, str):
+            uri = row.obj
+        elif k == "jump":
+            uri = row.extra[0]
+        elif k == "place":
+            p = row.obj
+            path = places.folder_for(p.key) or p.folder
+            if not path and p.uri and p.uri.startswith("file://"):
+                path = Gio.File.new_for_uri(p.uri).get_path()
+            return [path] if path and os.path.exists(path) else []
+        if uri and uri.startswith("file://"):
+            path = Gio.File.new_for_uri(uri).get_path()
+            return [path] if path and os.path.exists(path) else []
+        return []
+
+    def context_entries(self, row, extended=False):
+        """A row's right-click menu, as shellactions.Entry items (None: it has none): what
+        Windows 10's Start menu offers for it, and what Winnux Explorer's right-click menu
+        has for its file (for a program, its .desktop file: its shortcut)."""
+        if not isinstance(row, Row):
+            return None
+        A, E, st, k = shellactions, shellactions.Entry, self.ctl.state, row.kind
+        if not (k in ("app", "jump", "file", "dir", "place", "folder")
+                or (k == "uri" and isinstance(row.obj, str) and row.obj.startswith("file://"))):
+            return None
+
+        def closing(fn, *a):        # closes the Start menu, then does it
+            def go(*_):
+                self.ctl.hide_menu()
+                fn(*a)
+            return go
+
+        def staying(fn, *a):        # the Start menu stays open
+            return lambda *_: fn(*a)
+
+        if k == "folder":
+            return [E("Collapse" if row.obj.key in self.expanded else "Expand",
+                      staying(self.toggle_folder, row))]
+        paths = self._row_paths(row)
+        es = []
+        if k == "app":
+            app = row.obj
+            es.append(E("Open", closing(self.launch, app), bold=True))
+            exe = apps_mod.executable_path(app)
+            if exe:
+                es.append(E("Open file location", closing(places.show_in_folder, exe)))
+            es += [E(slot=True), A.sep()]
+            on_taskbar = self._taskbar().pinned(app.id)
+            if on_taskbar is not None:
+                es.append(E("Unpin from taskbar" if on_taskbar else "Pin to taskbar",
+                            staying(self._taskbar().set_pinned, app.id, not on_taskbar)))
+            pinned = app.id in st.pinned
+            es.append(E("Unpin from Start Menu" if pinned else "Pin to Start Menu",
+                        staying(self.toggle_pin, app.id, not pinned)))
+            if row.extra == "recent":
+                es.append(E("Remove from this list", staying(self._remove_recent, app)))
+            if paths:
+                es += [A.sep(), self._send_to_entry(paths, app), A.sep()]
+                if os.access(os.path.dirname(paths[0]), os.W_OK):
+                    es.append(E("Cut", staying(self._to_clipboard, paths, True)))
+                es += [E("Copy", staying(self._to_clipboard, paths, False)), A.sep(),
+                       E("Delete", closing(self._delete_app, app)),
+                       E("Rename", closing(self._rename_app, app))]
+            argv = A.uninstall_argv()
+            if argv:
+                es += [A.sep(), E("Uninstall", closing(places.spawn, argv))]
+        elif k == "place":
+            es.append(E("Open", staying(self.activate, row), bold=True))
+            if paths:
+                es += [E(slot=True), A.sep(), self._send_to_entry(paths), A.sep(),
+                       E("Copy", staying(self._to_clipboard, paths, False))]
+            if paths and A.can_show_properties():
+                es += [A.sep(), E("Properties", closing(A.show_properties, paths))]
+            return A.tidy(es + [A.sep(), E("Customize...", closing(self.ctl.open_settings))])
+        else:   # a file or folder: pinned, recent, a Jump List's or in a folder's submenu
+            if k == "jump":
+                uri = row.extra[0]
+            elif k == "dir":
+                uri = Gio.File.new_for_path(row.obj).get_uri()
+            else:
+                uri = row.obj
+            es.append(E("Open", staying(self.activate, row), bold=True))
+            if paths and k != "dir":
+                es.append(E("Open file location", closing(places.show_in_folder, paths[0])))
+            if paths and os.path.isfile(paths[0]):
+                es.append(self._open_with_entry(paths[0], closing))
+            if paths:
+                es.append(E(slot=True))
+            es.append(A.sep())
+            if k == "jump":
+                app, jpinned = row.obj, row.extra[1]
+                if jpinned:
+                    es.append(E("Unpin from this list", staying(self._jump_pin, app, uri, False)))
+                else:
+                    es += [E("Pin to this list", staying(self._jump_pin, app, uri, True)),
+                           E("Remove from this list", staying(self._jump_remove, app, uri))]
+            elif paths or uri in st.pinned:
+                pinned = uri in st.pinned
+                es.append(E("Unpin from Start Menu" if pinned else "Pin to Start Menu",
+                            staying(self.toggle_pin, uri, not pinned)))
+            if paths:
+                es += [A.sep(), self._send_to_entry(paths), A.sep(),
+                       E("Cut", staying(self._to_clipboard, paths, True)),
+                       E("Copy", staying(self._to_clipboard, paths, False)), A.sep(),
+                       E("Delete", closing(self._delete_file, paths[0], uri)),
+                       E("Rename", closing(self._rename_file, paths[0], uri))]
+        if paths and A.can_show_properties():
+            es += [A.sep(), E("Properties", closing(A.show_properties, paths))]
+        return A.tidy(es)
+
+    def _taskbar(self):
+        if getattr(self, "_taskbar_obj", None) is None:
+            self._taskbar_obj = shellactions.Taskbar()
+        return self._taskbar_obj
+
+    def _open_with_entry(self, path, closing):
+        A, E = shellactions, shellactions.Entry
+        subs = []
+        for info in A.open_with_apps(path):
+            subs.append(E(info.get_display_name() or info.get_name(),
+                          closing(self._open_with, info, path), icon=info.get_icon()))
+        if A.explorer():
+            if subs:
+                subs.append(A.sep())
+            subs.append(E("Choose another app", closing(A.choose_app, path)))
+        return E("Open with", children=subs)
+
+    def _open_with(self, info, path):
+        display = Gdk.Display.get_default()
+        ctx = display.get_app_launch_context() if display else None
+        try:
+            info.launch([Gio.File.new_for_path(path)], ctx)
+        except GLib.Error as e:
+            print("winnux-startmenu: open with: %s" % e.message)
+
+    def _send_to_entry(self, paths, app=None):
+        """Explorer's Send to: Compressed (zipped) folder, Desktop (create shortcut), Mail
+        recipient, Documents, and each removable drive."""
+        A, E = shellactions, shellactions.Entry
+
+        def bg(fn, *a):
+            def go(*_):
+                self.ctl.hide_menu()
+                A.in_background(fn, *a)
+            return go
+
+        def shortcuts():
+            for p in paths:
+                A.file_shortcut(p, A.desktop_dir())
+        subs = [E("Compressed (zipped) folder", bg(A.zip_paths, paths), icon="package-x-generic")]
+        if app is not None:
+            subs.append(E("Desktop (create shortcut)", bg(A.app_shortcut, paths[0], A.desktop_dir()),
+                          icon="user-desktop"))
+        else:
+            subs.append(E("Desktop (create shortcut)", bg(shortcuts), icon="user-desktop"))
+        if app is None and shutil.which("xdg-email"):
+            subs.append(E("Mail recipient", bg(A.mail, paths), icon="mail-send"))
+        docs = A.documents_dir()
+        if docs:
+            subs.append(E("Documents", bg(A.copy_into, paths, docs), icon="folder-documents"))
+        for name, root in A.removable_drives():
+            subs.append(E(name, bg(A.copy_into, paths, root), icon="drive-removable-media"))
+        return E("Send to", children=subs)
+
+    def _to_clipboard(self, paths, cut):
+        if getattr(self, "_clipboard", None) is None:
+            self._clipboard = shellactions.FileClipboard()
+        self._clipboard.put(paths, cut, self._time())
+
+    def _fill_menu(self, menu, entries, row, extended):
+        for e in entries:
+            if e.slot:
+                mark = Gtk.SeparatorMenuItem()
+                mark._slot = True
+                menu.append(mark)
+                self._shell_slot(menu, mark, row, extended)
+            elif e.sep:
+                menu.append(Gtk.SeparatorMenuItem())
+            else:
+                mi = self._menuitem(e.label, e.icon, e.action if e.children is None else None)
+                if e.bold:
+                    lbl = [c for c in mi.get_child().get_children() if isinstance(c, Gtk.Label)]
+                    if lbl:
+                        lbl[0].set_markup("<b>%s</b>" % GLib.markup_escape_text(e.label))
+                if e.children is not None:
+                    sub = self._popup_menu(track=False)
+                    self._fill_menu(sub, e.children, row, extended)
+                    mi.set_submenu(sub)
+                    mi.set_sensitive(bool(e.children))
+                menu.append(mi)
+
+    def _shell_slot(self, menu, mark, row, extended):
+        """The entries other programs add (7-Zip, VLC, Wine programs...), from Explorer, after
+        `mark`, as they come; the separator `mark` shows once there are some."""
+        paths = self._row_paths(row)
+        added = []
+
+        def build(items, prefix):
+            out = []
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                if it.get("separator"):
+                    out.append(Gtk.SeparatorMenuItem())
+                    continue
+                title = str(it.get("title", ""))
+                titles = prefix + [title]
+                kids = it.get("children")
+                if isinstance(kids, list):
+                    mi = self._menuitem(title, it.get("icon"), None)
+                    sub = self._popup_menu(track=False)
+                    for c in build(kids, titles):
+                        sub.append(c)
+                    mi.set_submenu(sub)
+                else:
+                    def run(_w, t=titles):
+                        self.ctl.hide_menu()
+                        shellactions.run_shell_item(t, paths, extended)
+                    mi = self._menuitem(title, it.get("icon"), run)
+                out.append(mi)
+            return out
+
+        def update(items):
+            if mark.get_parent() is not menu:
+                return
+            for w in added:
+                menu.remove(w)
+            added.clear()
+            pos = menu.get_children().index(mark)
+            for i, w in enumerate(build(items, [])):
+                menu.insert(w, pos + 1 + i)
+                w.show_all()
+                added.append(w)
+            mark.set_visible(bool(added))
+            menu.reposition()
+
+        stop = shellactions.shell_items(paths, extended, update)
+        if stop is not None:
+            # (after the menu's own click is handled: an entry's run needs nothing from here)
+            menu.connect("deactivate", lambda *_: GLib.timeout_add(500, lambda: stop() and False))
+
+    # ---- Delete and Rename: Windows' boxes (the answer first, Cancel last)
+
+    def _dialog(self, title, text, entry_text=None):
+        d = Gtk.Dialog(title=title, modal=True)
+        d.set_position(Gtk.WindowPosition.CENTER)
+        d.set_keep_above(True)
+        box = d.get_content_area()
+        box.set_spacing(10)
+        box.set_border_width(12)
+        box.pack_start(Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=50), False, False, 0)
+        d.entry = None
+        if entry_text is not None:
+            d.entry = Gtk.Entry(text=entry_text, activates_default=True)
+            box.pack_start(d.entry, False, False, 0)
+            d.add_button("OK", Gtk.ResponseType.OK)
+            d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        else:
+            d.add_button("Yes", Gtk.ResponseType.OK)
+            d.add_button("No", Gtk.ResponseType.CANCEL)
+        d.set_default_response(Gtk.ResponseType.OK)
+        self._open_dialog = d
+        return d
+
+    def _ask(self, d, on_ok):
+        def resp(dlg, r):
+            text = dlg.entry.get_text() if dlg.entry is not None else None
+            dlg.destroy()
+            if self._open_dialog is dlg:
+                self._open_dialog = None
+            if r == Gtk.ResponseType.OK:
+                on_ok(text)
+        d.connect("response", resp)
+        d.show_all()
+        if d.entry is not None:
+            name = d.entry.get_text()
+            stem = os.path.splitext(name)[0] or name
+            d.entry.select_region(0, len(stem))
+        d.present()
+
+    def _delete_app(self, app):
+        d = self._dialog("Delete Shortcut", "Are you sure you want to remove \"%s\" from the Start menu? "
+                         "The program stays installed." % app.name)
+        self._ask(d, lambda _t: (shellactions.delete_app(app), self._forget_app(app)))
+
+    def _forget_app(self, app):
+        st = self.ctl.state
+        if app.id in st.pinned:
+            st.unpin(app.id)
+        self.rebuild_main()
+
+    def _rename_app(self, app):
+        d = self._dialog("Rename", "Type a new name for \"%s\":" % app.name, app.name)
+        self._ask(d, lambda t: shellactions.rename_app(app, t))
+
+    def _delete_file(self, path, uri):
+        def go(_t):
+            if shellactions.trash(path) and uri in self.ctl.state.pinned:
+                self.toggle_pin(uri, False)
+        name = os.path.basename(path.rstrip("/"))
+        d = self._dialog("Delete File" if os.path.isfile(path) else "Delete Folder",
+                         "Are you sure you want to move \"%s\" to the Recycle Bin?" % name)
+        self._ask(d, go)
+
+    def _rename_file(self, path, uri):
+        def go(t):
+            new = shellactions.rename_file(path, t)
+            st = self.ctl.state
+            if new and uri in st.pinned:
+                st.pinned[st.pinned.index(uri)] = Gio.File.new_for_path(new).get_uri()
+                st.save()
+                self.rebuild_main()
+        name = os.path.basename(path.rstrip("/"))
+        self._ask(self._dialog("Rename", "Type a new name for \"%s\":" % name, name), go)
 
     def _remove_recent(self, app):
         self.ctl.state.hidden_recent.add(app.id)
@@ -1164,21 +1435,6 @@ class StartMenu(CascadeHost, Gtk.Window):
             self.close_cascades(level)
             if fn is not None and isinstance(src, Row) and src.get_parent() is not None:
                 self.open_cascade(src, fn, level)
-
-    def _send_to_desktop(self, app):
-        src = app.info.get_filename()
-        desk = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP) or os.path.expanduser("~/Desktop")
-        if not src:
-            return
-        dst = os.path.join(desk, os.path.basename(src))
-        try:
-            os.makedirs(desk, exist_ok=True)
-            shutil.copyfile(src, dst)
-            os.chmod(dst, 0o755)
-            Gio.File.new_for_path(dst).set_attribute_string(
-                "metadata::trusted", "true", Gio.FileQueryInfoFlags.NONE, None)
-        except (OSError, GLib.Error) as e:
-            print("winnux-startmenu: desktop shortcut failed: %s" % e)
 
     def _power_menu(self, widget):
         self._cancel_hover()
